@@ -4,10 +4,11 @@
 #   Rollback:  sudo bash elara-pf-vnc-install.sh --rollback
 # Touches ONLY pf sub-anchor com.apple/900.elara-vnc and 3 files. Never loads, reloads or flushes the main ruleset,
 # /etc/pf.conf, or any Apple anchor. Rolls itself back if any step or verification fails, on Ctrl-C and if the
-# Terminal window or SSH session goes away (then read /var/log/elara-pf-vnc-rollback.log).
+# Terminal window or SSH session goes away (then read /var/log/elara-pf-vnc-rollback.log). If it was installed before,
+# that installation is put back.
 # Why: lume 0.3.14 always starts a VNC server on all interfaces, and the macOS Application Firewall did not block it.
 # Testing: the ORIGINAL ran on the author's Mac (macOS 26). THIS generic version is stub-tested only
-# (tests/stub-test.sh pf: V1-V5, fake pfctl and launchctl). The port comes from ELARA_VNC_PORT in elara.conf (default 5905).
+# (tests/stub-test.sh pf: V1-V6, fake pfctl and launchctl). The port comes from ELARA_VNC_PORT in elara.conf (default 5905).
 set -u
 # settings: $ELARA_CONF, else the invoking user's ~/.config/elara/elara.conf (read-only; only ELARA_VNC_PORT is used)
 SU_HOME=""; [ -n "${SUDO_USER:-}" ] && SU_HOME=$(dscl . -read "/Users/$SUDO_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
@@ -23,7 +24,7 @@ PL=/Library/LaunchDaemons/ai.elara.pf-vnc.plist
 LBL=ai.elara.pf-vnc
 TOK=/var/run/elara-pf-vnc.token
 SIGLOG=/var/log/elara-pf-vnc-rollback.log
-TMP=$(mktemp -d /tmp/pfvnc.XXXXXX); trap 'rm -rf "$TMP"' EXIT
+OLD=""; TMP=$(mktemp -d /tmp/pfvnc.XXXXXX); trap 'rm -rf "$TMP"' EXIT
 
 [ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
 
@@ -38,7 +39,16 @@ rollback() {
 }
 fail() {
   trap '' HUP INT TERM
-  echo "!! FAILED: $*"; rollback
+  echo "!! FAILED: $*"
+  if [ -n "$OLD" ]; then   # the rule was installed before this run: put exactly that back instead of removing it
+    for f in "$ANCH" "$HELP" "$PL"; do cp -p "$OLD/${f##*/}" "$f"; done
+    launchctl bootout system/"$LBL" 2>/dev/null; launchctl bootstrap system "$PL"; sleep 3
+    if [ "$(pfctl -a "$A" -sr 2>/dev/null | grep -c 'port = ')" = 2 ] && pfctl -s info 2>/dev/null | grep -q 'Status: Enabled'; then
+      echo "!! the earlier installation is back; the port is still protected"
+    else echo "!! the earlier files are back, but the rule is NOT loaded now; run this script again"; fi
+    exit 1
+  fi
+  rollback
   echo "!! port $PORT is NOT protected by pf now; run this script again"; exit 1
 }
 on_signal() {
@@ -99,6 +109,10 @@ EOF
 plutil -lint "$TMP/plist" >/dev/null || { echo "plist invalid -> abort (nothing changed)"; exit 1; }
 sh -n "$TMP/helper" || { echo "helper syntax error -> abort (nothing changed)"; exit 1; }
 
+if [ -e "$ANCH" ] && [ -e "$HELP" ] && [ -e "$PL" ]; then
+  mkdir "$TMP/old" && cp -p "$ANCH" "$HELP" "$PL" "$TMP/old/" || { echo "can't save the earlier installation -> abort (nothing changed)"; exit 1; }
+  OLD=$TMP/old
+fi
 echo "== 3. install files"
 trap 'on_signal HUP' HUP; trap 'on_signal INT' INT; trap 'on_signal TERM' TERM
 mkdir -p /usr/local/libexec

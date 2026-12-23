@@ -90,7 +90,7 @@ Each script prints what it does and rolls back on a failure, on Ctrl-C and on a 
 
 First move the gateway to a runtime user with no sudo and no login:
 ```sh
-sudo bash ~/harden-runtime-user.sh
+sudo /usr/bin/bash ~/harden-runtime-user.sh
 ```
 Then put the workspace files in place **before** locking them. The loop moves away the starter files that OpenClaw's
 onboarding may have created under names the lock script reserves:
@@ -103,10 +103,10 @@ sudo install -o "$ELARA_RUNTIME_USER" -g "$ELARA_RUNTIME_USER" -m 644 ~/elara-te
 ```
 Then run the rest, one at a time, in this order:
 ```sh
-sudo bash ~/harden-lock-workspace.sh
-sudo bash ~/harden-chrome-apparmor.sh
-sudo bash ~/harden-zram.sh
-sudo bash ~/harden-fsck.sh
+sudo /usr/bin/bash ~/harden-lock-workspace.sh
+sudo /usr/bin/bash ~/harden-chrome-apparmor.sh
+sudo /usr/bin/bash ~/harden-zram.sh
+sudo /usr/bin/bash ~/harden-fsck.sh
 ```
 | Script | What it does |
 |---|---|

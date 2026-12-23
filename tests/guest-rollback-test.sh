@@ -8,7 +8,7 @@
 # NOT covered: real sudo and sshd in between, real file ownership, real systemd, a real reboot.
 # Needs bash 5 and GNU tools (Ubuntu; that is also what the guest runs). On a Mac, put GNU versions first in PATH.
 #   bash tests/guest-rollback-test.sh            all suites
-#   bash tests/guest-rollback-test.sh lock       one suite: runtime lock update fsck apparmor zram
+#   bash tests/guest-rollback-test.sh lock       one suite: runtime lock update fsck apparmor zram path
 set -u
 [ -n "${BASHPID:-}" ] && sed --version >/dev/null 2>&1 && find --version >/dev/null 2>&1 && stat --version >/dev/null 2>&1 \
   || { echo "guest-rollback-test: needs bash 5 + GNU sed/find/coreutils (run it on Linux)"; exit 2; }
@@ -79,7 +79,11 @@ make_stubs(){
   # System paths the runtime user could change: $R/state/writable has lines "own <path>" (fixed by chown --from) or
   # "mode <path>" (not fixed by that). Real file owners can't be faked without root.
   mk chown <<< "$q"'; case "$*" in *--from=stubrt*) sed -i "/^own /d" "$R/state/writable" 2>/dev/null;; esac; exit 0'
-  mk find <<< 'case "${STUB_USER:-} $*" in "stubrt "*-writable*) cut -d" " -f2- "$R/state/writable" 2>/dev/null; exit 0;; esac; PATH=$REALPATH exec find "$@"'
+  mk find <<< 'case "${STUB_USER:-} $*" in "stubrt "*-writable*) [ -z "${FAKE_SCAN_DIES:-}" ] || exit 137; cut -d" " -f2- "$R/state/writable" 2>/dev/null; exit 0;; esac
+a=(); for x; do [ "$x" != root ] || x=$(command -p id -un); a+=("$x"); done; PATH=$REALPATH exec find "${a[@]}"'   # "root" = whoever runs the test
+  mk flock <<< 'exec python3 -c "import fcntl,sys
+try: fcntl.flock(int(sys.argv[1]),fcntl.LOCK_EX|fcntl.LOCK_NB)
+except OSError: sys.exit(1)" "${@: -1}"'
   mk id <<< 'case "$1" in -u) [ -n "${2:-}" ] && echo 1001 || echo 0;; -nG) cat "$R/state/groups" | tr "\n" " "; echo;; *) echo stub;; esac'
   mk getent <<< 'n=$2; [ "$n" = "$(command -p id -un)" ] && { echo "$n:x:1000:1000::$R/home/admin:/bin/bash"; exit 0; }; grep -qx "$n" "$R/state/users" && echo "$n:x:1001:1001::$R/home/$n:/usr/sbin/nologin"'
   mk useradd <<< "$q"'; for u; do :; done; grep -qx "$u" "$R/state/users" && exit 9; echo "$u" >> "$R/state/users"; mkdir -p "$R/home/$u"'
@@ -104,6 +108,8 @@ case "$*" in
   "--user enable --now"*|"--user start"*|"--user restart"*) touch "$g";;
   "--user disable --now"*|"--user stop"*) rm -f "$g";;
   "is-active"*) echo active;;
+  "stop user@1001.service") rm -f "$R/state/gw-stubrt";;
+  "start user@1001.service") touch "$R/state/gw-stubrt";;
 esac
 S
   mk ss <<< 'echo "LISTEN 0 1 127.0.0.1:18789 "'
@@ -120,10 +126,15 @@ case "$*" in
   "config set"*) p=$3; v=$4; f=$HOME/.openclaw/openclaw.json; [ -e "$f" ] && sed -i "s#$R/home/admin#$HOME#g" "$f"; echo "Updated $p";;
   *"agent --agent main"*) while [ $# -gt 0 ]; do [ "$1" = --session-key ] && k=$2; m=$1; shift; done
      [ -n "${FAKE_MODEL_WRITES:-}" ] && n=$(grep -oE 'STEP3-[0-9]+' <<< "$m" | head -1) && echo "$n" >> "$HOME/.openclaw/workspace/SOUL.md"
+     [ -z "${FAKE_SWAP:-}" ] || [ -L "$HOME/.openclaw/workspace/memory" ] || { mv "$HOME/.openclaw/workspace/memory" "$HOME/m"; ln -s "$R/victim" "$HOME/.openclaw/workspace/memory"; }
      d=$HOME/.openclaw/agents/main/agent; [ -d "$d" ] && python3 - "$d/openclaw-agent.sqlite" "$k" <<'P'
 import sqlite3,sys
 d=sqlite3.connect(sys.argv[1]);d.execute("create table if not exists session_entry_snapshots(session_key,field,value_json)")
-d.execute("insert into session_entry_snapshots values(?,'systemPromptReport','{\"tools\":{\"entries\":[{\"name\":\"read\"}],\"deferred\":{\"entries\":[]}}}')",(sys.argv[2],));d.commit()
+d.execute("insert into session_entry_snapshots values(?,'systemPromptReport','{\"tools\":{\"entries\":[{\"name\":\"read\"}],\"deferred\":{\"entries\":[]}}}')",(sys.argv[2],))
+import json,os,time
+if os.environ.get("FAKE_SUBTOOL") and "update-sub" in sys.argv[2]:
+    d.execute("insert into session_entry_snapshots values('agent:main:subagent:x','systemPromptReport',?)",(json.dumps({"generatedAt":(time.time()+5)*1000,"tools":{"entries":[{"name":os.environ["FAKE_SUBTOOL"]}],"deferred":{"entries":[]}}}),))
+d.commit()
 P
      echo "UPDATE CHECK OK";;
   doctor*) echo '{"databaseStores":[]}';;
@@ -184,6 +195,10 @@ rt_fresh rt7; printf 'own %s\n' "$R/usr/local/bin" "$R/usr/local/bin/node" > "$R
 check "R7 Node files that the new user would own -> given to root before the gateway moves, rc 0" bash -c "[ $rc = 0 ] && [ ! -s '$R/state/writable' ] && [ \$(grep -n -m1 'chown.*--from=stubrt' '$LOG' | cut -d: -f1) -lt \$(grep -n -m1 'disable --now' '$LOG' | cut -d: -f1) ]"
 rt_fresh rt8; echo "mode $R/opt/shared/tool" > "$R/state/writable"; go none $S
 check "R8 a system file the new user can write to for another reason -> named, rc 1, rolled back" bash -c "[ $rc = 1 ] && grep -q 'opt/shared/tool' '$R/all' && $(declare -f undone); R='$R' A='$A' undone"
+rt_fresh rt9; FAKE_SCAN_DIES=1 go none $S
+check "R9 the scan for unsafe system files is killed -> counts as failed, rolled back" bash -c "[ $rc = 1 ] && $(declare -f undone); R='$R' A='$A' undone"
+rt_fresh rt10; FAKE_HANG="disable-linger" go hangup $S
+check "R10 dropped session in the last step -> the move stays; the admin's gateway is not brought back without lingering" bash -c "[ -e '$R/state/gw-stubrt' ] && [ ! -e '$R/state/gw-admin' ] && ! grep -q '!! ' '$R/all'"
 fi
 
 # ======================================================================================================
@@ -219,6 +234,18 @@ fresh l10; ws; mkdir -m 755 "$R/victim"; ln -s "$R/victim" "$O/link"; go none $S
 check "L10 symlink directly in ~/.openclaw -> locked, its target keeps its permissions" bash -c "[ $rc = 0 ] && [ \$(stat -c %a '$R/victim') = 755 ]"
 fresh l11; ws; mkdir -m 755 "$R/victim"; ln -s "$R/victim" "$W/.openclaw"; go none $S
 check "L11 workspace/.openclaw is a symlink -> refuses, target untouched" bash -c "[ $rc = 1 ] && [ \$(stat -c %a '$R/victim') = 755 ] && [ -z \"\$(ls -A '$R/victim')\" ]"
+fresh l12; ws; go none $S; mkdir "$W/.agents/skills/evil"; go none $S --relock
+check "L12 --relock refuses an empty folder inside a reserved folder; gateway still runs" bash -c "[ $rc = 1 ] && grep -q '.agents is not empty' '$R/all' && [ -e '$R/state/gw-stubrt' ]"
+rmdir "$W/.agents/skills/evil"; : > "$W/hooks/x.js"; go none $S --relock
+check "L12 --relock refuses an empty file inside a reserved folder" bash -c "[ $rc = 1 ] && grep -q 'hooks is not empty' '$R/all'"
+fresh l13; ws; mkdir "$W/memory" "$R/victim"; echo n > "$W/memory/shadow"; chmod 644 "$W/memory/shadow"; echo s > "$R/victim/shadow"; chmod 600 "$R/victim/shadow"
+FAKE_SWAP=1 FAKE_ISOLATION=broken go none $S
+check "L13 the assistant swaps a folder for a symlink while it runs -> rollback leaves the target alone" bash -c "[ $rc = 1 ] && [ -L '$W/memory' ] && [ \$(stat -c %a '$R/victim/shadow') = 600 ]"
+check "L13 nothing of the runtime user runs while owners change" bash -c "[ \$(grep -n -m1 'systemctl stop user@1001' '$LOG' | cut -d: -f1) -lt \$(grep -n -m1 'root: chown' '$LOG' | cut -d: -f1) ]"
+fresh l15; ws; echo s > "$R/victim"; ln -s "$R/victim" "$W/SOUL.md.bak-1"; echo b > "$W/SOUL.md.bak-2"; go none $S
+check "L15 a symlink named like an identity backup is left alone, a real one is moved out" bash -c "[ $rc = 0 ] && [ -L '$W/SOUL.md.bak-1' ] && [ ! -e '$W/SOUL.md.bak-2' ]"
+fresh l14; ws; FAKE_HANG="pkill" go ctrlc $S
+check "L14 Ctrl-C while the assistant is stopped, before any change -> it is started again" bash -c "[ $rc = 1 ] && [ -e '$R/state/gw-stubrt' ] && grep -q 'nothing was locked' '$R/all'"
 fi
 
 # ======================================================================================================
@@ -241,6 +268,17 @@ fresh u5; ws; yes_stub; FAKE_HANG="--user stop" up hangup
 check "P5 dropped session while the gateway stops (nothing changed yet) -> gateway started again" restored
 fresh u6; ws; yes_stub; printf 'own %s\n' "$R/usr/local/bin" "$R/usr/local/bin/npm" > "$R/state/writable"; FAIL_AT=8 up none
 check "P6 the assistant could have replaced npm -> refused before anything runs as root, gateway untouched" bash -c "[ $rc = 1 ] && grep -q 'REFUSED, nothing changed: stubrt can change 2 ' '$R/all' && ! grep -qE '^root: (npm|node|openclaw|install|systemctl)|--user stop' '$LOG' && $(declare -f restored); R='$R' O='$O' restored"
+fresh u7; ws; yes_stub; FAKE_SCAN_DIES=1 FAIL_AT=8 up none
+check "P7 the scan for unsafe system files is killed -> refused" bash -c "[ $rc = 1 ] && grep -q 'REFUSED, nothing changed' '$R/all'"
+fresh u8; ws; yes_stub; exec 8> "$R/run/elara-update.lock"; "$SB/flock" 8; FAIL_AT=8 up none; exec 8>&-
+check "P8 another update (or its rollback) is still running -> refused before anything else" bash -c "[ $rc = 1 ] && grep -q 'still running' '$R/all' && ! grep -q 'npm\|openclaw' '$LOG'"
+fresh u9; ws; yes_stub; echo "touch $R/state/pwned" >> "$R/etc/elara/elara.conf"; chmod 666 "$R/etc/elara/elara.conf"; FAIL_AT=8 up none
+check "P9 a settings file that others can write to is never run as root" bash -c "[ $rc != 0 ] && [ ! -e '$R/state/pwned' ] && grep -q 'must belong to root' '$R/all'"
+recheck(){ fresh "$1"; ws; BS=$R/home/admin/base; mkdir -p "$BS"; echo '{}' > "$BS/config.before.json"; echo '[]' > "$BS/cron.before.json"; echo '["read"]' > "$BS/tools.before.json"; CHECK_ONLY=1 BASE=$BS up none; }
+recheck u10
+check "P10 no sub-agent started -> its own result, neither ok nor FAIL" bash -c "grep -q 'INCONCLUSIVE.*sub-agent' '$R/all' && ! grep -qE '^  (ok  |FAIL) .*sub-agent' '$R/all'"
+FAKE_SUBTOOL=read recheck u11; check "P11 sub-agent with allowed tools -> ok" grep -qE '^  ok   .*sub-agent' "$R/all"
+FAKE_SUBTOOL=exec recheck u12; check "P11 sub-agent with an extra tool -> FAIL" grep -qE '^  FAIL .*sub-agent.*exec' "$R/all"
 unset BASH_ENV
 fi
 
@@ -256,6 +294,8 @@ check "F2 a later failed run keeps newer edits (new disk, GRUB line)" bash -c "[
 go none $S; check "F3 run again after the failure -> rc 0" [ "$rc" = 0 ]
 go none $S --rollback
 check "F4 --rollback months later removes only our two settings" bash -c "[ $rc = 0 ] && grep -q '^UUID=3 /data' '$F' && grep -q GFXMODE '$G' && ! grep -q nofail '$F' && ! grep -q fsck.repair '$G' && grep -qx 'GRUB_CMDLINE_LINUX_DEFAULT=\"\"' '$G'"
+fs_fresh f7; sed -i 's/defaults 0 1$/defaults,nofail 0 1/' "$F"; cp "$F" "$R/f.want"; go none $S --rollback
+check "F7 --rollback without a record of our changes says so, rc 1, changes nothing" bash -c "[ $rc = 1 ] && grep -q 'nothing to undo' '$R/all' && ! grep -q 'rollback done' '$R/all' && cmp -s '$F' '$R/f.want'"
 fs_fresh f5; cp "$F" "$R/f.want"; cp "$G" "$R/g.want"; FAKE_HANG=update-grub go hangup $S
 check "F5 dropped session -> both files as before" bash -c "cmp -s '$F' '$R/f.want' && cmp -s '$G' '$R/g.want'"
 FAKE_HANG=update-grub go ctrlc $S
@@ -273,6 +313,8 @@ check "A1 failed proof -> rc 1, profile and sysctl undone, one rollback" bash -c
 aa_fresh a2; FAKE_HANG="unshare -Ur" go hangup $S; check "A2 dropped session -> undone" clean
 aa_fresh a3; FAKE_HANG="unshare -Ur" go ctrlc $S; check "A3 Ctrl-C -> undone" clean
 go none $S; check "A3 a second run is not blocked by leftovers" hasnt "$R/all" "already exists"
+aa_fresh a4; exec 8> "$R/run/elara-apparmor.lock"; "$SB/flock" 8; go none $S; exec 8>&-
+check "A4 another run or its rollback is still going -> refused, nothing changed" bash -c "[ $rc = 1 ] && grep -q 'still going' '$R/all' && [ ! -e '$R/etc/apparmor.d/openclaw-chrome-headless-shell' ]"
 fi
 
 # ======================================================================================================
@@ -284,6 +326,15 @@ zr_fresh z1; go none $S
 check "Z1 failed proof -> rc 1, undone, one rollback" bash -c "[ $rc = 1 ] && [ \$(grep -c '!! rollback done' '$R/all') = 1 ] && $(declare -f zclean); R='$R' LOG='$LOG' zclean"
 zr_fresh z2; FAKE_HANG="apt-get install" go hangup $S; check "Z2 dropped session during apt-get -> undone" zclean
 zr_fresh z3; FAKE_HANG="apt-get install" go ctrlc $S; check "Z3 Ctrl-C during apt-get -> undone" zclean
+fi
+
+if want path; then echo "== root scripts never run a program planted in /usr/local"
+# Real scripts, not as root: they stop at their first line. A planted "id" that comes first in PATH must not run.
+E=$T/evil; mkdir -p "$E"; printf '#!/bin/sh\ntouch "%s/ran"\necho 1000\n' "$E" > "$E/id"; chmod +x "$E/id"
+[ "$(id -u)" = 0 ] || for s in harden-lock-workspace harden-chrome-apparmor harden-zram harden-fsck; do
+  rm -f "$E/ran"; PATH="$E:$PATH" "$BASH5" "$REPO/scripts/guest/$s.sh" > /dev/null 2>&1
+  check "S1 $s ignores it" [ ! -e "$E/ran" ]
+done
 fi
 
 echo; echo "guest rollback tests: $PASS passed, $FAIL failed"

@@ -1,28 +1,31 @@
 #!/usr/bin/env bash
 # harden-chrome-apparmor.sh — targeted AppArmor profile for OpenClaw's headless Chromium, and restore Ubuntu's
 # system-wide restriction on unprivileged user namespaces (so only Chromium gets the userns exception).
-# Run after harden-runtime-user.sh:  ssh -t <guest> 'sudo bash ~/harden-chrome-apparmor.sh'
+# Run after harden-runtime-user.sh:  ssh -t <guest> 'sudo /usr/bin/bash ~/harden-chrome-apparmor.sh'
 # - Settings: /etc/elara/elara.conf. Prints no secrets. Any error, Ctrl-C or dropped session => auto-rollback (sysctl back to its old value,
 #   profile unloaded and removed, gateway restarted once).
 # - Step 6 asks the agent to browse quotes.toscrape.com/js (a public scraping sandbox) as an end-to-end proof.
 # Testing: the ORIGINAL ran once on the author's guest (Ubuntu 24.04 arm64) and held across a cold boot. THIS generic
-# version is syntax-checked; only its rollback is stub-tested (tests/guest-rollback-test.sh: A1-A3).
+# version is syntax-checked; only its rollback is stub-tested (tests/guest-rollback-test.sh: A1-A4).
 set -Eeuo pipefail
+PATH=/usr/sbin:/usr/bin:/bin   # nothing from /usr/local: root must not run what the assistant may have put there
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 cd /
 
+C=${ELARA_CONF:-/etc/elara/elara.conf}   # runs as root below, so nobody else may be able to change it
+[ "$(find "$C" "${C%/*}" -prune -user root ! -perm /022 2>/dev/null | wc -l)" = 2 ] || { echo "$C and its folder must belong to root, and only root may write to them"; exit 1; }
 # shellcheck disable=SC1090,SC1091
-. "${ELARA_CONF:-/etc/elara/elara.conf}" || { echo "missing ${ELARA_CONF:-/etc/elara/elara.conf}"; exit 1; }
+. "$C"
 U=$ELARA_RUNTIME_USER; EH=/home/$U; EUID_=$(id -u "$U"); UNIT=openclaw-gateway.service; PORT=$ELARA_GATEWAY_PORT
 CHROME=$(ls -d "$ELARA_PLAYWRIGHT_DIR"/chromium_headless_shell-*/chrome-headless-shell-linux-arm64/chrome-headless-shell 2>/dev/null | sort -V | tail -1)
 PROF=/etc/apparmor.d/openclaw-chrome-headless-shell; PNAME=openclaw-chrome-headless-shell
 SYS=/etc/sysctl.d/99-chromium-userns.conf; BK=$ELARA_GUEST_BACKUPS/99-chromium-userns.conf.bak-apparmor; OLD_VAL=1
 KEY=kernel.apparmor_restrict_unprivileged_userns
-CHANGED=0; CUR=preflight
+CHANGED=0; RB_DONE=0; CUR=preflight
 SIGLOG=/var/log/harden-chrome-apparmor-rollback.log
 
 step(){ CUR="$*"; echo; echo "== $*"; }
-as_elara(){ runuser -u $U -- env HOME=$EH XDG_RUNTIME_DIR=/run/user/$EUID_ PATH=/usr/local/bin:/usr/bin:/bin "$@"; }
+as_elara(){ runuser -u $U -- env HOME=$EH XDG_RUNTIME_DIR=/run/user/$EUID_ PATH=/usr/local/bin:/usr/bin:/bin "$@" 9>&-; }
 tg(){ as_elara openclaw channels status 2>/dev/null | grep -i '^- Telegram' | grep -c 'running, connected' >/dev/null; }
 restart_gw(){
   as_elara systemctl --user restart $UNIT
@@ -33,10 +36,9 @@ rollback(){
   trap - ERR; trap '' HUP INT TERM; set +e
   # Only the main script may roll back: a failure inside a subshell / command substitution just ends that subshell.
   [ "$BASHPID" = "$$" ] || exit 1
-  # Run at most once, even if several failures race (atomic lock).
-  mkdir /run/elara-apparmor-rollback.lock 2>/dev/null || { echo "!! rollback already ran — not repeating"; exit 1; }
+  [ "$RB_DONE" = 0 ] || exit 1; RB_DONE=1    # and only once
   echo "!! FAILED at: $CUR"
-  if [ "$CHANGED" != 1 ]; then rmdir /run/elara-apparmor-rollback.lock; exit 1; fi
+  if [ "$CHANGED" != 1 ]; then exit 1; fi
   [ -n "${PROBE:-}" ] && kill "$PROBE" 2>/dev/null
   echo "!! rolling back: sysctl=$OLD_VAL, profile removed"
   if [ -f "$BK" ]; then cp -p "$BK" "$SYS"; else rm -f "$SYS"; fi
@@ -50,7 +52,6 @@ rollback(){
   else
     echo "!! rollback done, gateway restart FAILED — check it manually (no further restarts)"
   fi
-  rmdir /run/elara-apparmor-rollback.lock
   exit 1
 }
 # A dropped SSH session (HUP), Ctrl-C (INT) or TERM rolls back too. After a HUP the terminal is gone: log to a file.
@@ -65,8 +66,10 @@ on_signal(){
 trap rollback ERR
 trap 'on_signal HUP' HUP; trap 'on_signal INT' INT; trap 'on_signal TERM' TERM
 
+exec 9> /run/elara-apparmor.lock   # held until this process ends, rollback included
+flock -n 9 || { echo "another run or its rollback is still going - stop (nothing changed)"; exit 1; }
+
 step "1 preflight"
-rmdir /run/elara-apparmor-rollback.lock 2>/dev/null || true   # a stale lock would silently block a rollback
 [ -n "$CHROME" ] && test -x "$CHROME"
 aa-enabled -q
 OLD_VAL=$(sysctl -n $KEY)

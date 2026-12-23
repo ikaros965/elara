@@ -77,6 +77,7 @@ case "$cmd" in
   *"-H bash -s"*) HOME="$FAKE_RH" bash -s;;
   *"md5sum ~/elara-update-guest.sh"*) if [ -n "${FAKE_MD5:-}" ]; then echo "$FAKE_MD5  x"; else echo "$(md5 -q "$FAKE_GUESTHOME/elara-update-guest.sh")  x"; fi;;
   *"elara-update-guest.sh 20"*) echo "[stub guest] $cmd"; exit "${FAKE_GUEST_RC:-0}";;
+  *elara-update.lock*) n=$(cat "$T_LOCK" 2>/dev/null || echo 0); [ "$n" = 0 ] && { echo "guest finished" >> "$NOTIFYLOG"; exit 0; }; echo $((n-1)) > "$T_LOCK"; exit 1;;
   *) exit 0;;
 esac
 EOF
@@ -263,6 +264,8 @@ echo trip > "$T/rh/.openclaw/workspace/memory/geocache-trips.md"; echo n > "$T/r
 echo keep > "$T/rh/.openclaw/agents/cache-settings.json"; python3 -c 'import sqlite3,sys;d=sqlite3.connect(sys.argv[1]);d.execute("create table t(x)");d.commit()' "$T/rh/.openclaw/plugins/cache/index.sqlite"
 echo big > "$T/rh/.openclaw/browser/cache.bin"; echo lock > "$T/rh/.openclaw/tmp/x.lock"
 python3 -c 'import sqlite3,sys;d=sqlite3.connect(sys.argv[1]);d.execute("create table t(x)");d.execute("insert into t values (42)");d.commit()' "$T/rh/.openclaw/agents/a.sqlite"
+mkdir -p "$T/rh/elsewhere"; cp "$T/rh/.openclaw/agents/a.sqlite" "$T/rh/elsewhere/linked.sqlite"
+ln -s "$T/rh/elsewhere/linked.sqlite" "$T/rh/.openclaw/agents/linked.sqlite"; ln -s "$T/nowhere" "$T/rh/.openclaw/agents/dangling.sqlite"
 reset_logs; rm -f "$T/backups"/*; bash "$K" > "$T/bk.log" 2>&1; rc=$?
 f=$(ls "$T/backups"/elara-*.enc 2>/dev/null | head -1)
 check "B1 backup rc 0, encrypted file + checksum written" bash -c "[ $rc = 0 ] && [ -s '$f' ] && [ -s '$f.sha256' ]"
@@ -273,6 +276,7 @@ check "B1 browser/ and tmp/ excluded, data included" bash -c "[ ! -e '$T/x/brows
 check "B1 a SQLite file in a cache folder doesn't break the backup; cache folders left out" bash -c "[ ! -e '$T/x/plugins/cache' ] && [ ! -e '$T/x/cache' ] && [ -d '$T/x/plugins' ]"
 check "B1 notes and files that only have 'cache' in their name are kept" bash -c "[ -s '$T/x/workspace/memory/geocache-trips.md' ] && [ -s '$T/x/workspace/cache/note with space.md' ] && [ -s '$T/x/agents/cache-settings.json' ]"
 check "B1 SQLite snapshot readable (value 42)" bash -c "[ \"\$(python3 -c 'import sqlite3,sys;print(sqlite3.connect(sys.argv[1]).execute(\"select x from t\").fetchone()[0])' '$T/x/agents/a.sqlite')\" = 42 ]"
+check "B7 a database that is a symlink is backed up as a real file; a dangling link breaks nothing" bash -c "[ ! -L '$T/x/agents/linked.sqlite' ] && [ \"\$(python3 -c 'import sqlite3,sys;print(sqlite3.connect(sys.argv[1]).execute(\"select x from t\").fetchone()[0])' '$T/x/agents/linked.sqlite')\" = 42 ]"
 reset_logs; bash "$K" --test > "$T/bk.log" 2>&1; rc=$?
 check "B2 restore test OK" bash -c "[ $rc = 0 ] && grep -q 'restore test OK' '$T/bk.log'"
 cp "$f.sha256" "$T/sha.bak"; echo "0000  $(basename "$f")" > "$f.sha256"
@@ -332,6 +336,8 @@ reset_logs; echo 2026.12.17 | FAKE_GUEST_RC=1 bash "$U" 2026.12.17 > "$T/up.log"
 check "U5 guest script fails -> rc 1 reported, dead man re-enabled" bash -c "[ $rc = 1 ] && grep -q 'exit code: 1' '$T/up.log' && grep -q 'launchctl bootstrap gui/.*/ai.elara.deadman.plist' '$STUBLOG'"
 reset_logs; echo 2026.12.17 | DRY=1 UPD_DM=$B/fake-dm-644 bash "$U" 2026.12.17 > "$T/up.log" 2>&1
 check "U6 brain check runs even if the dead man's switch is not executable" has "$NOTIFYLOG" "DM --brain-now"
+export T_LOCK=$T/lockcount; echo 1 > "$T_LOCK"; reset_logs; echo 2026.12.17 | FAKE_GUEST_RC=255 bash "$U" 2026.12.17 > "$T/up.log" 2>&1
+check "U7 connection lost, guest still rolling back -> alerts and brain check wait for it" bash -c "grep -E 'guest finished|--brain-now' '$NOTIFYLOG' | head -1 | grep -q 'guest finished'"
 check "U6 host scripts are committed as executable" bash -c "cd '$REPO' && [ -z \"\$(find scripts/host -name '*.sh' ! -perm -100)\" ]"
 unset UPD_DM
 fi
@@ -379,7 +385,7 @@ echo "openclaw $*" >> "$STUBLOG"; n=$(cat "$T_OC" 2>/dev/null || echo 0); echo $
 exit 0
 EOF
 export T_OC=$T/oc.count; rm -f "$T_OC"
-printf 'fake-gq-HANG-000004' | env -u ES_FAKE_ACTIVATE ES_RUN_TIMEOUT=4 ES_FAKE_HTTP=200 bash "$S" groq > "$T/ks.log" 2>&1; rc=$?
+printf 'fake-gq-HANG-000004' | env -u ES_FAKE_ACTIVATE ES_RUN_TIMEOUT=10 ES_FAKE_HTTP=200 bash "$S" groq > "$T/ks.log" 2>&1; rc=$?
 check "K9 reload hangs -> no crash, old key back in the file and reloaded, rc 1" bash -c "[ $rc = 1 ] && ! grep -q Traceback '$T/ks.log' && grep -q 'old value restored and reloaded' '$T/ks.log' && grep -q fake-gq-OLD-0000001 '$SF'"
 rm -f "$T_OC"; printf 'fake-gq-HANG-000005' | env -u ES_FAKE_ACTIVATE FAKE_OC_HANGS=9 ES_RUN_TIMEOUT=4 ES_FAKE_HTTP=200 bash "$S" groq > "$T/ks.log" 2>&1; rc=$?
 check "K9 reload hangs twice -> old key in the file, says the gateway did not reload it" bash -c "[ $rc = 1 ] && grep -q 'did not reload it' '$T/ks.log' && grep -q fake-gq-OLD-0000001 '$SF'"
@@ -414,6 +420,8 @@ FAKE_HANG=1 pf hangup; check "V3 closed terminal during the load -> files, token
 check "V3 the rollback is logged once and says the port is unprotected" bash -c "[ \"\$(grep -c 'rollback done' '$P/var/log/elara-pf-vnc-rollback.log')\" = 1 ] && grep -q 'NOT protected' '$P/var/log/elara-pf-vnc-rollback.log'"
 FAKE_HANG=1 pf ctrlc; check "V4 Ctrl-C during the load -> rc 1, everything removed, one rollback" bash -c "[ $rc:$(files) = 1:0 ] && [ ! -e '$P/loaded' ] && [ \$(grep -c 'rollback done' '$P/out') = 1 ]"
 pf none; check "V5 a second run after that succeeds" [ "$rc:$(files)" = 0:4 ]
+FAKE_HANG=1 pf ctrlc; check "V6 Ctrl-C while running it again -> rc 1, the working rule from before stays" [ "$rc:$(files):$(ls "$P/loaded" 2>/dev/null | wc -l | tr -d ' ')" = 1:4:1 ]
+FAKE_HANG=1 pf hangup; check "V6 same after a closed terminal, and the log says so" bash -c "[ $(files) = 4 ] && [ -e '$P/loaded' ] && grep -q 'still protected' '$P/var/log/elara-pf-vnc-rollback.log'"
 check "V5 only our own anchor was ever changed" bash -c "! grep -E '^pfctl .*(-F|-f)' '$STUBLOG' | grep -v 'com.apple/900.elara-vnc'"
 fi
 
@@ -449,6 +457,11 @@ echo stubkey > "$T/backup.key"; rm -f "$T/backups"/*; tar -czf - -C "$T/src" . |
 reset_logs; HOME=$DH PATH=$DB:$PATH zsh -f "$T/doc-restore.sh" > "$T/dr.log" 2>&1
 check "O3 restore block: backup in place, old data kept" bash -c "grep -qx new '$T/dg/.openclaw/openclaw.json' && grep -qx old '$T/dg/.openclaw.before-restore/openclaw.json'"
 check "O3 restore block ends with a re-lock after the gateway start" bash -c "grep -n -E 'systemctl --user start|--relock' '$STUBLOG' | tail -1 | grep -q -- --relock"
+rm -rf "$T/dg"; mkdir -p "$T/dg/.openclaw" "$T/dg/.openclaw.restore/workspace"; echo partial > "$T/dg/.openclaw.restore/openclaw.json"; echo r > "$T/dg/.openclaw.restore/workspace/AGENTS.md"
+HOME=$DH PATH=$DB:$PATH zsh -f "$T/doc-restore.sh" > "$T/dr.log" 2>&1
+check "O4 leftovers of an interrupted restore are never used" bash -c "grep -qx new '$T/dg/.openclaw/openclaw.json' && grep -qx UNPACKED '$T/dr.log'"
+bk=$(ls "$T/backups"/*.enc); head -c 100 "$bk" > "$T/cut"; mv "$T/cut" "$bk"; HOME=$DH PATH=$DB:$PATH zsh -f "$T/doc-restore.sh" > "$T/dr.log" 2>&1
+check "O4 a backup that doesn't unpack completely gives no go-ahead" bash -c "[ -s '$T/dr.log' ] && ! grep -qx UNPACKED '$T/dr.log'"
 fi
 
 echo; echo "stub tests: $PASS passed, $FAIL failed"

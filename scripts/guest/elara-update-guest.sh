@@ -6,8 +6,8 @@
 # Settings: /etc/elara/elara.conf (ELARA_RUNTIME_USER, ELARA_POLICY_DIR, ELARA_PLAYWRIGHT_DIR, ELARA_GUEST_BACKUPS,
 # ELARA_UPDATE_PLUGINS). Optional expectations: EXPECT_CRON_JOBS, EXPECT_SKILLS (checks are skipped when unset).
 # Testing: the ORIGINAL ran one real update on the author's guest (Ubuntu 24.04 arm64, OpenClaw 2026.12.14 -> .16) and
-# many read-only re-checks. THIS generic version is stub-tested only (tests/guest-rollback-test.sh: P1-P6: failed check,
-# dropped session, Ctrl-C, rerun, unsafe owners; the step-9 checks themselves are not covered).
+# many read-only re-checks. THIS generic version is stub-tested only (tests/guest-rollback-test.sh: P1-P11: failed check,
+# dropped session, Ctrl-C, rerun, unsafe owners; of the step-9 checks only the sub-agent one is covered).
 #
 # Steps: preflight+baselines -> verify package (registry signatures, provenance, integrity) -> review (changelog,
 # update dry-run) + typed "yes" -> stop gateway -> backup -> npm install -g --ignore-scripts + ONLY openclaw's own
@@ -23,12 +23,18 @@ DRY="${DRY:-0}"
 CHECK_ONLY="${CHECK_ONLY:-0}"; BASE="${BASE:-}"   # CHECK_ONLY=1 BASE=<update work dir>: re-run step-9 checks read-only
 [ "$CHECK_ONLY" = 1 ] && DRY=1   # nothing mutating can run in check-only mode
 SNAPSHOT_ONLY="${SNAPSHOT_ONLY:-0}"; [ "$SNAPSHOT_ONLY" = 1 ] && DRY=1   # SNAPSHOT_ONLY=1: fresh *.before.json baselines, then exit
+C=${ELARA_CONF:-/etc/elara/elara.conf}   # runs as root below, so nobody else may be able to change it
+[ "$(find "$C" "${C%/*}" -prune -user root ! -perm /022 2>/dev/null | wc -l)" = 2 ] || { echo "$C and its folder must belong to root, and only root may write to them"; exit 1; }
 # shellcheck disable=SC1090,SC1091
-. "${ELARA_CONF:-/etc/elara/elara.conf}" || { echo "missing ${ELARA_CONF:-/etc/elara/elara.conf}"; exit 2; }
-# Everything $U owns or can write to in system folders (checked as $U: groups and ACLs count), then CHECKED.
-sys_writable(){ runuser -u "$U" -- env PATH=/usr/sbin:/usr/bin:/bin sh -c 'find /usr /usr/local /opt /etc /boot /srv -xdev ! -type l \( -user "$1" -o -writable \) -print 2>/dev/null; echo CHECKED' _ "$U" | sort -u; }
+. "$C"
+# Everything $U owns or can write to in system folders (checked as $U: groups and ACLs count), then CHECKED (unless the scan died).
+sys_writable(){ runuser -u "$U" -- env PATH=/usr/sbin:/usr/bin:/bin sh -c 'find /usr /usr/local /opt /etc /boot /srv -xdev ! -type l \( -user "$1" -o -writable \) -print 2>/dev/null; [ $? -gt 1 ] || echo CHECKED' _ "$U" | sort -u; }
 U=$ELARA_RUNTIME_USER
-if [ "$(id -u)" = 0 ]; then   # this script runs node and npm as root: refuse if the assistant could have replaced them
+if [ "$(id -u)" = 0 ]; then
+  # Held until this process ends, rollback included. The Mac side waits for it too.
+  exec 9> /run/elara-update.lock
+  flock -n 9 || { echo "REFUSED, nothing changed: another update or its rollback is still running (see /var/log/elara-update-rollback.log)"; exit 1; }
+  # this script runs node and npm as root: refuse if the assistant could have replaced them
   w=$(sys_writable)
   if [ "$w" != CHECKED ]; then
     echo "REFUSED, nothing changed: $U can change $(grep -vxc CHECKED <<< "$w" || true) system paths (or the check failed), for example:"
@@ -44,16 +50,15 @@ TS=$(date +%Y%m%d-%H%M); BK=$ELARA_GUEST_BACKUPS; WORK=$BK/update-$TS
 PLUGINS="$ELARA_UPDATE_PLUGINS"
 CHROME_GLOB="$ELARA_PLAYWRIGHT_DIR/chromium_headless_shell-*/chrome-headless-shell-linux-arm64/chrome-headless-shell"
 ADMIN=$ELARA_ADMIN_USER
-CHANGED=0; GW_STOPPED=0; CUR=preflight; FROM=""; TARBALL=""; CORECOPY=""; V=""
+CHANGED=0; GW_STOPPED=0; RB_DONE=0; CUR=preflight; FROM=""; TARBALL=""; CORECOPY=""; V=""
 FAIL_AT="${FAIL_AT:-}"   # dry-run test hook: 4 | 8 | 9 forces a failure at that step
 force_fail(){ if [ "$FAIL_AT" = "$1" ]; then echo "  [test] forced failure at step $1"; return 1; fi; return 0; }
 SIGLOG=/var/log/elara-update-rollback.log
-LOCK=/run/elara-update-rollback.lock; [ "$(id -u)" = 0 ] || LOCK=/tmp/elara-update-dry.lock
 
 step(){ CUR="$*"; echo; echo "== $*"; }
 run(){ if [ "$DRY" = 1 ]; then echo "  [dry] $*"; else "$@"; fi; }
 if [ "$(id -u)" = 0 ]; then
-  as_elara(){ runuser -u $U -- env HOME=$EH XDG_RUNTIME_DIR=/run/user/"$(id -u "$U")" PATH=/usr/local/bin:/usr/bin:/bin "$@"; }
+  as_elara(){ runuser -u $U -- env HOME=$EH XDG_RUNTIME_DIR=/run/user/"$(id -u "$U")" PATH=/usr/local/bin:/usr/bin:/bin "$@" 9>&-; }
 else  # dry run as the admin user, through the admin->runtime sudo rule
   [ "$DRY" = 1 ] || { echo "run with sudo"; exit 1; }
   as_elara(){ sudo -n -u $U env HOME=$EH XDG_RUNTIME_DIR=/run/user/"$(id -u "$U")" PATH=/usr/local/bin:/usr/bin:/bin "$@"; }
@@ -82,7 +87,7 @@ PB
 rollback(){
   trap - ERR; trap '' HUP INT TERM; set +e
   [ "$BASHPID" = "$$" ] || exit 1
-  mkdir "$LOCK" 2>/dev/null || { echo "!! rollback already ran — not repeating"; exit 1; }
+  [ "$RB_DONE" = 0 ] || exit 1; RB_DONE=1    # and only once
   echo "!! FAILED at: $CUR"
   win_close
   if [ "$CHANGED" != 1 ]; then
@@ -91,7 +96,7 @@ rollback(){
       run as_elara systemctl --user reset-failed $UNIT; gw start
       if wait_tg; then echo "!! gateway back, Telegram connected"; else echo "!! gateway start: Telegram NOT connected — check manually"; fi
     else echo "!! nothing was changed"; fi
-    rmdir "$LOCK"; exit 1
+    exit 1
   fi
   echo "!! ROLLBACK to $FROM: stop gateway, restore old core, restore ~/.openclaw from $TARBALL"
   gw stop
@@ -111,7 +116,7 @@ rollback(){
   gw start   # ONE start attempt
   if wait_tg; then echo "!! rollback done: $(as_elara /usr/local/bin/openclaw --version 2>/dev/null | head -1), Telegram connected"
   else echo "!! rollback done but Telegram NOT connected — check manually (no further restarts)"; fi
-  rmdir "$LOCK"; exit 1
+  exit 1
 }
 # A dropped SSH session (HUP), Ctrl-C (INT) or TERM rolls back too. After a HUP the terminal is gone: log to a file.
 on_signal(){
@@ -162,7 +167,7 @@ for st in d.get("databaseStores",[]):
 print("       schema stores not current:", ", ".join(bad) or "none"); sys.exit(1 if bad else 0)'
 }
 run_checks(){  # the step-9 check list (also used by CHECK_ONLY mode)
-fail=0; chk(){ if eval "$2"; then echo "  ok   $1"; else echo "  FAIL $1"; fail=1; fi; }
+fail=0; NOTE=""; chk(){ if eval "$2"; then echo "  ok   $1"; else echo "  FAIL $1"; fail=1; fi; }
 b > "$WORK/config.after.json"; cronb > "$WORK/cron.after.json"
 if [ "$CHECK_ONLY" != 1 ]; then EXPECT=$TO; [ "$DRY" = 1 ] && EXPECT=$FROM; fi
 chk "core version = $EXPECT" '[ "$(as_elara /usr/local/bin/openclaw --version | grep -oE "20[0-9]{2}\.[0-9]+\.[0-9]+" | head -1)" = "$EXPECT" ]'
@@ -184,9 +189,10 @@ bad=[f for f in glob.glob(__import__(\"os\").path.expanduser(\"~/.openclaw/**/*.
 sys.exit(1 if bad else 0)"'
 chk "SQLite schemas current (version = expected, pending 0)" 'schemas_current'
 echo "  doctor lint findings: $(oc doctor --lint --non-interactive --json | python3 -c 'import json,sys;s=sys.stdin.read();d=json.loads(s[s.index("{"):]);print(", ".join(sorted({f["checkId"].split("/")[-1]+":"+f["severity"] for f in d.get("findings",[])})) or "none")' 2>/dev/null || echo "?")"
-subagent_tools(){  # best effort: ask for one sub-agent, then read the newest sub-agent session's tool catalog
+subagent_tools(){  # ask for one sub-agent, then read the newest sub-agent session's tool catalog
   local t0; t0=$(date +%s)
-  as_elara sh -c "cd $EH && timeout --foreground 300 /usr/local/bin/openclaw agent --agent main --session-key agent:main:update-sub-$TS --thinking off --timeout 240 --json -m 'Use sessions_spawn once to start a sub-agent with the task: reply OK. Then reply SPAWNED.' >/dev/null 2>&1"
+  as_elara sh -c "cd $EH && timeout --foreground 300 /usr/local/bin/openclaw agent --agent main --session-key agent:main:update-sub-$TS --thinking off --timeout 240 --json -m 'System test, two tool calls. First call tool_search for sessions_spawn. Then call sessions_spawn (through dispatch_action if needed) with the task: reply OK. Do not write any text until sessions_spawn has returned a result. Then quote its result.' >/dev/null 2>&1"
+  sleep 8   # the sub-agent's session is recorded a moment later
   as_elara python3 - "$t0" "$(cat "$WORK/tools.before.json")" <<'PY'
 import sqlite3,json,sys
 t0=int(sys.argv[1])*1000; allowed=set(json.loads(sys.argv[2]))
@@ -200,7 +206,12 @@ extra=sorted(names-allowed); print(("ok: %d tools, all within the main allowlist
 sys.exit(1 if extra else 0)
 PY
 }
-chk "spawned sub-agent tools within the main allowlist (or inconclusive if none spawned)" 'r=$(subagent_tools 2>&1); echo "       ${r:-<no output>}"; echo "$r" | grep -qE "^(ok:|INCONCLUSIVE)"' 
+r=$(subagent_tools 2>&1 | grep -E '^(ok:|INCONCLUSIVE|EXTRA TOOLS)' || true)
+case "$r" in
+  ok:*) echo "  ok   sub-agent tools: ${r#ok: }";;
+  INCONCLUSIVE*) echo "  INCONCLUSIVE: sub-agent tools not checked, the model started no sub-agent"; NOTE=" (sub-agent check INCONCLUSIVE)";;   # not ok, but no reason to roll back
+  *) echo "  FAIL sub-agent tools: ${r:-no result}"; fail=1;;
+esac
 }
 
 # snapshot-only mode: fresh baselines for a later CHECK_ONLY=1 BASE=<dir> (read-only; one cheap agent turn)
@@ -219,12 +230,11 @@ if [ "$CHECK_ONLY" = 1 ]; then
   step "re-check (read-only) of $EXPECT against baselines in $BASE"
   run_checks
   [ "$fail" = 0 ] || { echo "  one or more checks FAILED"; exit 1; }
-  echo; echo "RE-CHECK OK ($EXPECT). Results: $WORK"; trap - ERR; exit 0
+  echo; echo "RE-CHECK OK ($EXPECT)$NOTE. Results: $WORK"; trap - ERR; exit 0
 fi
 
 # ---------------------------------------------------------------------------------------------------------
 step "1 preflight + baselines"
-rmdir "$LOCK" 2>/dev/null || true
 FROM=$(as_elara /usr/local/bin/openclaw --version | grep -oE '20[0-9]{2}\.[0-9]+\.[0-9]+' | head -1)
 echo "  installed: $FROM   target: $TO"
 [ "$FROM" != "$TO" ] || { echo "  already on $TO — nothing to do"; exit 0; }
@@ -324,4 +334,4 @@ run_checks
 
 step "10 done"
 trap - ERR HUP INT TERM
-echo; echo "DONE: OpenClaw $FROM -> $(as_elara /usr/local/bin/openclaw --version | head -1). Backup: $TARBALL  Baselines: $WORK"
+echo; echo "DONE: OpenClaw $FROM -> $(as_elara /usr/local/bin/openclaw --version | head -1)$NOTE. Backup: $TARBALL  Baselines: $WORK"

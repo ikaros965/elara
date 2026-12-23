@@ -1,5 +1,5 @@
 #!/bin/bash
-# harden-fsck.sh — run IN THE GUEST as root:  sudo bash ~/harden-fsck.sh      (undo: --rollback)
+# harden-fsck.sh — run IN THE GUEST as root:  sudo /usr/bin/bash ~/harden-fsck.sh      (undo: --rollback)
 # Why: macOS restarts end the VM uncleanly; the guest must boot unattended afterwards.
 # 1) GRUB: fsck.repair=yes  -> boot-time fsck repairs by itself instead of stopping at a console prompt.
 # 2) fstab: /boot/efi nofail -> a damaged EFI partition can't force emergency mode (only needed for boot-loader updates).
@@ -7,8 +7,9 @@
 # started. --rollback, possibly months later, takes out only the two settings this script added, so your own later
 # edits to /etc/fstab and the GRUB settings stay.
 # Testing: the ORIGINAL ran once on the author's guest (Ubuntu 24.04 arm64; expects GRUB_CMDLINE_LINUX_DEFAULT="" and a
-# 'defaults 0 1' /boot/efi line). THIS version is stub-tested only (tests/guest-rollback-test.sh: F1-F6, fake files).
+# 'defaults 0 1' /boot/efi line). THIS version is stub-tested only (tests/guest-rollback-test.sh: F1-F7, fake files).
 set -u
+PATH=/usr/sbin:/usr/bin:/bin   # nothing from /usr/local: root must not run what the assistant may have put there
 G=/etc/default/grub; F=/etc/fstab; B=/root/fsck-edit-backup
 SIGLOG=/var/log/harden-fsck-rollback.log
 [ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
@@ -38,6 +39,7 @@ on_signal() {
 arm() { trap 'on_signal HUP' HUP; trap 'on_signal INT' INT; trap 'on_signal TERM' TERM; }
 
 undo_edits() {
+  [ -e "$B/added-grub" ] || [ -e "$B/added-fstab" ] || { echo "nothing to undo: no record that this script added either setting (nothing changed)"; exit 1; }
   echo "== ROLLBACK: take out only what this script added"
   new_backup || { echo "backup failed -> abort (nothing changed)"; exit 1; }
   echo "   backups: $RUN"; arm

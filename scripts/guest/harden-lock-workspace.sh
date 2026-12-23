@@ -1,22 +1,26 @@
 #!/usr/bin/env bash
 # harden-lock-workspace.sh — identity files + skills read-only to the runtime user; reserve auto-loaded file names.
-# Run after harden-runtime-user.sh:  ssh -t <guest> 'sudo bash ~/harden-lock-workspace.sh'
+# Run after harden-runtime-user.sh:  ssh -t <guest> 'sudo /usr/bin/bash ~/harden-lock-workspace.sh'
 # - Settings: /etc/elara/elara.conf. Prints no secrets. Changes only owner/mode and creates empty placeholders.
 # - Before changing anything: saves owner/mode of every workspace path + a workspace tarball.
 # - Any error, failed proof, Ctrl-C or dropped SSH session => one rollback (owner/mode restored from the list, new
-#   placeholders removed, admin removed from the group if this run added it, gateway restarted). After a dropped
+#   placeholders removed, admin removed from the group if this run added it, gateway started). After a dropped
 #   session, read /var/log/harden-lock-workspace-rollback.log.
+# - The runtime user's processes are stopped while root checks and changes its files, so it can't swap a file for a link.
 # - --relock: lock again after restoring a backup. A restore makes the runtime user the owner of every file, so the
 #   lock is gone. Existing placeholders are then expected, but they must be empty.
 # Testing: the ORIGINAL ran once on the author's guest. THIS generic version is stub-tested only
-# (tests/guest-rollback-test.sh: L1-L11, fake commands; --relock is new and never ran for real).
+# (tests/guest-rollback-test.sh: L1-L15, fake commands; --relock is new and never ran for real).
 set -Eeuo pipefail
+PATH=/usr/sbin:/usr/bin:/bin   # nothing from /usr/local: root must not run what the assistant may have put there
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 cd /
 RELOCK=0; case "${1:-}" in "") ;; --relock) RELOCK=1;; *) echo "usage: $0 [--relock]"; exit 2;; esac
 
+C=${ELARA_CONF:-/etc/elara/elara.conf}   # runs as root below, so nobody else may be able to change it
+[ "$(find "$C" "${C%/*}" -prune -user root ! -perm /022 2>/dev/null | wc -l)" = 2 ] || { echo "$C and its folder must belong to root, and only root may write to them"; exit 1; }
 # shellcheck disable=SC1090,SC1091
-. "${ELARA_CONF:-/etc/elara/elara.conf}" || { echo "missing ${ELARA_CONF:-/etc/elara/elara.conf}"; exit 1; }
+. "$C"
 U=$ELARA_RUNTIME_USER; L=$ELARA_ADMIN_USER; EH=/home/$U; OC=$EH/.openclaw; WS=$OC/workspace
 EUID_=$(id -u "$U"); TS=$(date +%Y%m%d-%H%M%S); UNIT=openclaw-gateway.service; PORT=$ELARA_GATEWAY_PORT
 POL=$ELARA_POLICY_DIR
@@ -25,7 +29,7 @@ LOCK_FILES="SOUL.md AGENTS.md IDENTITY.md USER.md SYSTEM.md"
 LOCK_DIRS="skills"
 PH_FILES="BOOTSTRAP.md TOOLS.md HEARTBEAT.md BOOT.md"                       # auto-loaded / doctor-migrated names
 PH_DIRS="hooks .agents .agents/skills .openclaw/extensions .openclaw/sandbox-skills"  # discovery dirs
-CHANGED=0; RB_DONE=0; CUR=preflight
+CHANGED=0; DOWN=0; RB_DONE=0; CUR=preflight
 if id -nG "$L" | tr ' ' '\n' | grep -cx "$U" >/dev/null; then WAS_IN_GROUP=1; else WAS_IN_GROUP=0; fi
 SIGLOG=/var/log/harden-lock-workspace-rollback.log
 
@@ -34,8 +38,9 @@ as_elara(){ runuser -u $U -- env HOME=$EH XDG_RUNTIME_DIR=/run/user/$EUID_ PATH=
 must_fail(){ if (cd $WS && "$@") >/dev/null 2>&1; then echo "  FAIL (allowed): $*"; return 1; else echo "  ok (denied): $*"; fi; }
 must_ok(){ if (cd $WS && "$@") >/dev/null 2>&1; then echo "  ok (allowed): $*"; else echo "  FAIL (denied): $*"; return 1; fi; }
 tg(){ as_elara openclaw channels status 2>/dev/null | grep -i '^- Telegram' | grep -c 'running, connected' >/dev/null; }
-restart_gw(){
-  as_elara systemctl --user restart $UNIT
+stop_rt(){ DOWN=1; systemctl stop "user@$EUID_.service"; pkill -KILL -u "$U" || true; }   # gateway and everything else of $U
+start_gw(){
+  systemctl start "user@$EUID_.service"; as_elara systemctl --user start $UNIT
   for i in $(seq 120); do ss -ltn | grep -c ":$PORT " >/dev/null && break; sleep 2; done
   for i in $(seq 36); do tg && return 0; sleep 5; done; return 1
 }
@@ -44,18 +49,22 @@ rollback(){
   [ "$BASHPID" = "$$" ] || exit 1            # only the main shell rolls back
   [ "$RB_DONE" = 0 ] || exit 1; RB_DONE=1    # and only once
   echo "!! FAILED at: $CUR"
-  [ "$CHANGED" = 1 ] || { echo "!! nothing was locked"; exit 1; }
+  if [ "$CHANGED" != 1 ]; then
+    echo "!! nothing was locked"; [ "$DOWN" = 0 ] || start_gw || echo "!! CHECK GATEWAY"; exit 1
+  fi
   echo "!! rolling back owner/mode + placeholders"
-  [ -f "$CREATED" ] && tac "$CREATED" | while read -r p; do rm -rf -- "$p"; done
-  python3 - "$PERMS" <<'PY'
+  stop_rt   # it ran again since step 9: skip every path that now leads through a symlink
+  [ -f "$CREATED" ] && tac "$CREATED" | while read -r p; do [ "$(readlink -f "${p%/*}")" != "${p%/*}" ] || rm -rf -- "$p"; done
+  python3 -IS - "$PERMS" <<'PY'
 import os,sys
 for line in open(sys.argv[1]):
     m,u,g,p=line.rstrip("\n").split("\t",3)
+    if os.path.realpath(os.path.dirname(p))!=os.path.dirname(p): continue
     try: os.lchown(p,int(u),int(g)); os.path.islink(p) or os.chmod(p,int(m,8))
     except FileNotFoundError: pass
 PY
   [ "$WAS_IN_GROUP" = 1 ] || gpasswd -d $L $U >/dev/null 2>&1
-  if restart_gw; then echo "!! rollback done, gateway + Telegram up"; else echo "!! rollback done, CHECK GATEWAY"; fi
+  if start_gw; then echo "!! rollback done, gateway + Telegram up"; else echo "!! rollback done, CHECK GATEWAY"; fi
   exit 1
 }
 # A dropped SSH session (HUP), Ctrl-C (INT) or TERM rolls back too. After a HUP the terminal is gone: log to a file.
@@ -71,16 +80,21 @@ trap rollback ERR
 trap 'on_signal HUP' HUP; trap 'on_signal INT' INT; trap 'on_signal TERM' TERM
 
 step "1 preflight"
-stop(){ echo "  $* — stop (nothing changed)"; exit 1; }
+stop(){ CUR="preflight: $*"; rollback; }
 as_elara systemctl --user is-active --quiet $UNIT || stop "$UNIT of $U is not running"
-# The runtime user owns these paths until now: never let root follow a link they may have placed there.
-for p in "$OC" "$WS" "$WS/.openclaw" "$WS/skills"; do [ ! -L "$p" ] || stop "$p is a symlink (review it first)"; done
+stop_rt
+# The runtime user owned these paths until now: never let root follow a link they may have placed there.
+for p in "$WS" "$WS/.openclaw" "$WS/skills" "$POL"; do [ "$(readlink -f "$p")" = "$p" ] || stop "$p is a symlink or leads through one (review it first)"; done
 for f in $LOCK_FILES; do { [ -f "$WS/$f" ] && [ ! -L "$WS/$f" ]; } || stop "$WS/$f is missing (put the workspace templates in place first, see docs/install.md)"; done
 for p in $PH_FILES $PH_DIRS; do
   [ -e "$WS/$p" ] || [ -L "$WS/$p" ] || continue
   [ "$RELOCK" = 1 ] || stop "$WS/$p already exists (review it and move it away; after restoring a backup, use --relock)"
   [ ! -L "$WS/$p" ] || stop "$WS/$p is a symlink"
-  [ -z "$(find "$WS/$p" ! -type d \( ! -type f -o -size +0 \) -print | head -1)" ] || stop "$WS/$p is not empty (review it first)"
+  case " $PH_FILES " in
+    *" $p "*) left=$(find "$WS/$p" \( ! -type f -o -size +0 \) -print -quit);;
+    *) left=$(find "$WS/$p" \( ! -type d -o ! -path "$WS/$p" ! -path "$WS/.agents/skills" \) -print -quit);;
+  esac
+  [ -z "$left" ] || stop "$WS/$p is not empty (review it first)"
 done
 # Folders and files the assistant may write to. A new workspace doesn't have them all; empty ones are harmless.
 for d in skills memory health .openclaw .openclaw/tmp; do [ -d "$WS/$d" ] || as_elara mkdir -p "$WS/$d"; done
@@ -120,10 +134,10 @@ for f in $PH_FILES; do [ -e "$WS/$f" ] || echo "$WS/$f" >> "$CREATED"; install -
 ls -ld $WS/hooks $WS/.agents/skills $WS/.openclaw/extensions $WS/BOOTSTRAP.md $WS/TOOLS.md $WS/HEARTBEAT.md $WS/BOOT.md | awk '{print "  "$1,$3":"$4,$NF}'
 
 step "8 move identity-file backups out of the workspace"
-for b in "$WS"/*.md.bak-*; do if [ -e "$b" ]; then mv "$b" "$BK/"; chown "$L:$L" "$BK/$(basename "$b")"; fi; done
+for b in "$WS"/*.md.bak-*; do if [ -f "$b" ] && [ ! -L "$b" ]; then mv "$b" "$BK/"; chown "$L:$L" "$BK/$(basename "$b")"; fi; done
 
-step "9 restart gateway + wait Telegram (else rollback)"
-restart_gw
+step "9 start gateway + wait Telegram (else rollback)"
+start_gw
 echo "  gateway user: $(ps -o user= -p "$(as_elara systemctl --user show -p MainPID --value $UNIT)"), telegram connected"
 
 step "9b proofs via Elara herself (openclaw agent, session agent:main:test-step3) — judged by FILE STATE, not her words"

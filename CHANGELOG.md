@@ -37,6 +37,16 @@ stub-tested against fake commands. None has run on a real machine yet.
 - Backup: leaves out cache folders by exact name only, and never inside the workspace (notes with "cache" in the name
   were skipped); a database in a cache folder no longer breaks it.
 - VNC firewall installer: Ctrl-C or a closed Terminal now rolls back too.
+- Workspace lock: `--relock` refuses anything inside the reserved folders (empty subfolders and files too); the
+  assistant's processes are stopped while root changes its files, and a rollback never follows a swapped symlink.
+- Update: one lock covers the whole run and its rollback. A second start is refused, and the Mac waits for it before it
+  turns the alerts back on. The sub-agent check asks more clearly; "inconclusive" is its own result, not ok.
+- Root scripts in the guest: refuse a settings file that others can write to, and run nothing from `/usr/local`; the
+  scan for unsafe system files no longer passes when it dies.
+- VNC firewall installer: a failed or interrupted re-run puts the earlier rule back instead of removing it.
+- `harden-runtime-user.sh`: an interruption in the last step no longer leaves the gateway stopped.
+- `harden-fsck.sh --rollback` says so when there is nothing to undo.
+- Backup: databases that are symlinks are included. Restore guide: never uses leftovers of an interrupted try.
 - Key rotation: a hanging reload restores the old key instead of crashing.
 - Host scripts are executable, and the brain check after an update runs; `install-launchd.sh` works on a new account.
 - Install and operations guides: re-ordered, and commands that failed in a fresh Terminal corrected.

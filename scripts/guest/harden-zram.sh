@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 # harden-zram.sh — compressed RAM swap (zram) via systemd-zram-generator, for a small VM (3 GB here).
-# Run:  ssh -t <guest> 'sudo bash ~/harden-zram.sh'
+# Run:  ssh -t <guest> 'sudo /usr/bin/bash ~/harden-zram.sh'
 # - zram0 = min(ram/4, 768) MB, zstd, swap priority 100; vm.swappiness=100, vm.page-cluster=0.
 # - No reboot, no gateway restart. Prints no secrets.
 # - Any error, Ctrl-C or dropped session => rollback once (swap off, package removed if we installed it, files removed, old sysctl values back).
 # Testing: the ORIGINAL ran once on the author's guest. THIS generic version is syntax-checked;
 # only its rollback is stub-tested (tests/guest-rollback-test.sh: Z1-Z3).
 set -Eeuo pipefail
+PATH=/usr/sbin:/usr/bin:/bin   # nothing from /usr/local: root must not run what the assistant may have put there
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 cd /
 
 CONF=/etc/systemd/zram-generator.conf; SYSF=/etc/sysctl.d/99-zram.conf
+C=${ELARA_CONF:-/etc/elara/elara.conf}   # runs as root below, so nobody else may be able to change it
+[ "$(find "$C" "${C%/*}" -prune -user root ! -perm /022 2>/dev/null | wc -l)" = 2 ] || { echo "$C and its folder must belong to root, and only root may write to them"; exit 1; }
 # shellcheck disable=SC1090,SC1091
-. "${ELARA_CONF:-/etc/elara/elara.conf}" || { echo "missing ${ELARA_CONF:-/etc/elara/elara.conf}"; exit 1; }
+. "$C"
 BK=$ELARA_GUEST_BACKUPS; A=$ELARA_ADMIN_USER; TS=$(date +%Y%m%d-%H%M)
 OLD_SW=$(cat /proc/sys/vm/swappiness); OLD_PC=$(cat /proc/sys/vm/page-cluster)
 CHANGED=0; PKG_NEW=0; RB_DONE=0; CUR=preflight

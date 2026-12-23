@@ -89,17 +89,16 @@ its own rules. The last step locks it again. Don't skip it, and don't chat with 
 Unpack the newest backup next to the current data (nothing is stored unencrypted on the Mac):
 ```sh
 f=$(ls -t "$ELARA_BACKUP_DIR"/elara-*.enc | head -1); echo "$f"
-openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass fd:3 3<"$ELARA_BACKUP_KEY" -in "$f" | g "sh -c 'umask 077; mkdir ~/.openclaw.restore && tar -xzf - -C ~/.openclaw.restore'"
-g "sh -c 'ls ~/.openclaw.restore/openclaw.json ~/.openclaw.restore/workspace/AGENTS.md'"
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass fd:3 3<"$ELARA_BACKUP_KEY" -in "$f" | g "sh -c 'umask 077; rm -rf ~/.openclaw.restore && mkdir ~/.openclaw.restore && tar -xzf - -C ~/.openclaw.restore && ls ~/.openclaw.restore/openclaw.json ~/.openclaw.restore/workspace/AGENTS.md && echo UNPACKED'"
 ```
-Continue only if the last command shows both files. Swap the folders, then lock again:
+Continue only if the last line is `UNPACKED`. Swap the folders, then lock again:
 ```sh
 launchctl bootout "gui/$(id -u)/ai.elara.deadman"
 g systemctl --user stop openclaw-gateway
 g "sh -c 'mv ~/.openclaw ~/.openclaw.before-restore && mv ~/.openclaw.restore ~/.openclaw'"
 g systemctl --user start openclaw-gateway
 sleep 60
-ssh -t "$ELARA_SSH_HOST" 'sudo bash ~/harden-lock-workspace.sh --relock'
+ssh -t "$ELARA_SSH_HOST" 'sudo /usr/bin/bash ~/harden-lock-workspace.sh --relock'
 launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/ai.elara.deadman.plist
 ```
 Run the health check. The old data stays in `~/.openclaw.before-restore` in the runtime user's home until you delete

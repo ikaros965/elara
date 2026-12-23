@@ -7,7 +7,7 @@
 # file descriptor, never on a command line. Keep a copy of it OFF this Mac (password manager).
 # Provider keys are NOT in this backup if you keep them in the SecretRef file outside ~/.openclaw (recommended).
 # Testing: the ORIGINAL ran daily on the author's Mac. THIS generic version is syntax-checked and stub-tested only
-# (tests/stub-test.sh backup: B1-B6, fake ssh and fake data).
+# (tests/stub-test.sh backup: B1-B7, fake ssh and fake data).
 set -uo pipefail
 # shellcheck source=../lib/common.sh
 . "$(dirname "$0")/../lib/common.sh" 2>/dev/null || . "$HOME/.local/libexec/elara/lib/common.sh"
@@ -46,7 +46,8 @@ set -e; S=$(mktemp -d); trap 'rm -rf "$S"' EXIT; cd ~/.openclaw
 # caches by their exact name. Never by a pattern like *cache*, and never inside ./workspace (the assistant's notes).
 keep(){ find . \( -path ./browser -o -path ./tmp -o \( -type d \( -name cache -o -name .cache \) ! -path './workspace/*' \) \) -prune -o "$@"; }
 keep ! -name '*.sqlite' ! -name '*.sqlite-wal' ! -name '*.sqlite-shm' -print0 | tar --no-recursion --null -cf - -T - | tar -xf - -C "$S"
-keep -type f -name '*.sqlite' -print | while read -r f; do
+keep -name '*.sqlite' -print | while read -r f; do
+  [ -f "$f" ] || continue   # follows links: a linked database is stored as a real file
   python3 -c 'import sqlite3,sys;s=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True);d=sqlite3.connect(sys.argv[2]);s.backup(d);d.close()' "$f" "$S/$f"
 done
 tar -czf - -C "$S" .

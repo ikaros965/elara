@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # harden-runtime-user.sh — move a working OpenClaw gateway from the guest admin user to a dedicated runtime user
 # (no sudo, no password, no login shell, SSH denied). Run once, after OpenClaw works as the admin user:
-#   ssh -t <guest> 'sudo bash ~/harden-runtime-user.sh'
+#   ssh -t <guest> 'sudo /usr/bin/bash ~/harden-runtime-user.sh'
 # - Settings: /etc/elara/elara.conf (ELARA_ADMIN_USER, ELARA_RUNTIME_USER, ELARA_POLICY_DIR, ELARA_PLAYWRIGHT_DIR).
 # - Needs openclaw-install-policy next to this script.
 # - Prints no secrets. Keys move only by file copy (cp -a). Nothing is echoed from openclaw.json.
@@ -12,13 +12,15 @@
 # - System files that the new user would own or could write to are given to root (only in /usr/local), or the script
 #   stops. A rollback leaves them with root: before this run they belonged to no user at all.
 # Testing: the ORIGINAL ran once on the author's guest (Ubuntu 24.04 arm64). THIS generic version is
-# stub-tested only (tests/guest-rollback-test.sh: R1-R8, fake commands).
+# stub-tested only (tests/guest-rollback-test.sh: R1-R10, fake commands).
 set -Eeuo pipefail
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 cd /
 
+C=${ELARA_CONF:-/etc/elara/elara.conf}   # runs as root below, so nobody else may be able to change it
+[ "$(find "$C" "${C%/*}" -prune -user root ! -perm /022 2>/dev/null | wc -l)" = 2 ] || { echo "$C and its folder must belong to root, and only root may write to them"; exit 1; }
 # shellcheck disable=SC1090,SC1091
-. "${ELARA_CONF:-/etc/elara/elara.conf}" || { echo "missing ${ELARA_CONF:-/etc/elara/elara.conf}"; exit 1; }
+. "$C"
 HERE=$(cd "$(dirname "$0")" && pwd)
 U=$ELARA_RUNTIME_USER; L=$ELARA_ADMIN_USER; LH=$(getent passwd "$L" | cut -d: -f6); EH=/home/$U
 LUID=$(id -u "$L"); TS=$(date +%Y%m%d-%H%M)
@@ -32,8 +34,8 @@ step(){ CUR="$*"; echo; echo "== $*"; }
 as_admin(){ runuser -u $L -- env HOME=$LH XDG_RUNTIME_DIR=/run/user/$LUID "$@"; }
 as_elara(){ runuser -u $U -- env HOME=$EH XDG_RUNTIME_DIR=/run/user/"$(id -u "$U")" PATH=/usr/local/bin:/usr/bin:/bin "$@"; }
 must_fail(){ if "$@" >/dev/null 2>&1; then echo "  FAIL (allowed): $*"; return 1; else echo "  ok (denied): $*"; fi; }
-# Everything $U owns or can write to in system folders (checked as $U, so groups and ACLs count), then CHECKED.
-sys_writable(){ runuser -u "$U" -- env PATH=/usr/sbin:/usr/bin:/bin sh -c 'find /usr /usr/local /opt /etc /boot /srv -xdev ! -type l \( -user "$1" -o -writable \) -print 2>/dev/null; echo CHECKED' _ "$U" | sort -u; }
+# Everything $U owns or can write to in system folders (checked as $U, so groups and ACLs count), then CHECKED (unless the scan died).
+sys_writable(){ runuser -u "$U" -- env PATH=/usr/sbin:/usr/bin:/bin sh -c 'find /usr /usr/local /opt /etc /boot /srv -xdev ! -type l \( -user "$1" -o -writable \) -print 2>/dev/null; [ $? -gt 1 ] || echo CHECKED' _ "$U" | sort -u; }
 rollback(){
   trap - ERR; trap '' HUP INT TERM; set +e
   [ "$BASHPID" = "$$" ] || exit 1            # only the main shell rolls back
@@ -197,6 +199,6 @@ must_fail as_elara touch $PW/x
 must_fail as_elara touch "$PW/$(dirname $CHROME_REL)/x"
 
 step "13 finalize"
-loginctl disable-linger $L
-trap - ERR HUP INT TERM
+trap - ERR HUP INT TERM   # first: without lingering, a rollback could not keep the admin's gateway running
+loginctl disable-linger $L || echo "  WARN: could not turn off lingering for $L (harmless)"
 echo; echo "DONE. The admin's old ~/.openclaw + ~/.cache/ms-playwright left intact (rollback). Backup: $B"
