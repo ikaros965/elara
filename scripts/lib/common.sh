@@ -24,6 +24,10 @@ elara_require() {
 
 elara_log() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] ${ELARA_LOG_TAG:-elara}: $*"; }
 
+# elara_limit <seconds> <command...>: end the command after that time, whatever it is waiting for (exit code 142).
+# macOS has no "timeout" command.
+elara_limit() { /usr/bin/perl -e 'alarm shift; exec @ARGV; exit 127' "$@"; }
+
 # Run a command as the guest runtime user (guest side, as root or through the admin->runtime sudo rule).
 elara_as_runtime() {
   local u="${ELARA_RUNTIME_USER:?}" h uid

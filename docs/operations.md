@@ -79,7 +79,8 @@ only when it says OK. For Telegram, revoke at @BotFather first, then paste the n
 
 ## Backups
 - Daily encrypted copy on the Mac; monthly automatic restore test; 7 kept.
-- The backup key is created on first run. **Copy it to your password manager.**
+- `elara-backup.sh --new-key` creates the backup key once, during setup. **Copy it to your password manager.** If the key
+  goes missing, backups stop with an alert: put your saved copy back. Don't make a new one, it can't open the old backups.
 - Keys are not in the backup (they live outside `~/.openclaw`), so a restore onto a new guest needs them re-entered.
 
 ### Restore

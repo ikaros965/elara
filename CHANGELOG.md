@@ -37,6 +37,13 @@ stub-tested against fake commands. None has run on a real machine yet.
 - Backup: leaves out cache folders by exact name only, and never inside the workspace (notes with "cache" in the name
   were skipped); a database in a cache folder no longer breaks it.
 - VNC firewall installer: Ctrl-C or a closed Terminal now rolls back too.
+- Every call from the Mac to the VM has a hard time limit. A VM that stops answering now causes an alert instead of
+  silencing the dead man's switch and the backups.
+- Backup: only `--new-key` creates the backup key, and it never replaces one. A missing key stops the backup and alerts.
+- Dead man's switch: checks every open Lume port, not just the first; VM recoveries during the quiet time are counted in
+  the next alert.
+- zram and AppArmor scripts: some failed checks were ignored; a missing Chromium is named. Workspace lock: older backup
+  folders stay readable for the admin. The example weekly report no longer reads a file that doesn't exist.
 - Workspace lock: `--relock` refuses anything inside the reserved folders (empty subfolders and files too); the
   assistant's processes are stopped while root changes its files, and a rollback never follows a swapped symlink.
 - Update: one lock covers the whole run and its rollback. A second start is refused, and the Mac waits for it before it

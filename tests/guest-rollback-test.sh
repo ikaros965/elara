@@ -147,7 +147,7 @@ S
   mk sysctl <<< "$q"'; f=$R/state/sysctl; case "$1" in -n) cat "$f" 2>/dev/null || echo 0;; -qw) echo "${2#*=}" > "$f";; esac'
   mk swapon <<< '[ "${1:-}" = --noheadings ] && [ -n "${2:-}" ] && echo "/dev/zram0 100"; exit 0'
   mk free <<< 'echo "Mem: 3000"'; mk dpkg <<< 'exit 1'; mk dpkg-query <<< 'echo 1'; mk apt-get <<< "$q"
-  mk zramctl <<< 'case "$*" in *ALGORITHM*) echo lzo;; *DISKSIZE*) echo 0;; esac'
+  mk zramctl <<< 'case "$*" in *ALGORITHM*) echo "${FAKE_ALG:-lzo}";; *DISKSIZE*) echo "${FAKE_SIZE:-0}";; esac'
   mk npm <<'S'
 . "$R/state/lib"
 case "$*" in
@@ -209,7 +209,8 @@ locked(){ [ -e "$W/BOOTSTRAP.md" ] && [ -d "$W/hooks" ] && [ "$(stat -c %a "$W")
 fresh l1; ws; go none $S
 check "L1 new workspace (no skills, proposals.md, health/), model stores no memory -> locked, rc 0" bash -c "[ $rc = 0 ] && $(declare -f locked); W='$W' locked"
 check "L1 the missing memory is only a WARN, no rollback" bash -c "grep -q 'WARN: memory not found' '$R/all' && ! grep -q '!! ' '$R/all'"
-fresh l9; ws; mkdir -p "$W"/{skills,memory,health,.openclaw/tmp}; touch "$W/proposals.md"; go none $S
+fresh l9; ws; mkdir -p "$W"/{skills,memory,health,.openclaw/tmp}; touch "$W/proposals.md"; mkdir -p "$R/home/admin/elara-backups/update-1"; chmod 700 "$R/home/admin/elara-backups/update-1"; go none $S
+check "L16 older backup folders stay usable for the admin" [ "$(stat -c %a "$R/home/admin/elara-backups/update-1")" = 700 ]
 check "L9 complete workspace, no memory stored, no skills -> locked, no rollback" bash -c "[ $rc = 0 ] && ! grep -q '!! ' '$R/all' && $(declare -f locked); W='$W' locked"
 fresh l2; ws; FAKE_ISOLATION=broken go none $S
 check "L2 failed proof (step 10) -> rc 1, unlocked again" bash -c "[ $rc = 1 ] && $(declare -f unlocked); W='$W' R='$R' unlocked"
@@ -313,6 +314,10 @@ check "A1 failed proof -> rc 1, profile and sysctl undone, one rollback" bash -c
 aa_fresh a2; FAKE_HANG="unshare -Ur" go hangup $S; check "A2 dropped session -> undone" clean
 aa_fresh a3; FAKE_HANG="unshare -Ur" go ctrlc $S; check "A3 Ctrl-C -> undone" clean
 go none $S; check "A3 a second run is not blocked by leftovers" hasnt "$R/all" "already exists"
+aa_fresh a5; rm -rf "$R/opt/ms-playwright"; go none $S
+check "A5 no Chromium -> says so, nothing changed" bash -c "[ $rc = 1 ] && grep -q 'no headless Chromium' '$R/all' && [ ! -e '$R/etc/apparmor.d/openclaw-chrome-headless-shell' ]"
+aa_fresh a6; : > "$R/sys/kernel/security/apparmor/profiles"; go none $S
+check "A6 profile not loaded -> fails at that step, undone" bash -c "[ $rc = 1 ] && grep -q '!! FAILED at: 3' '$R/all' && $(declare -f clean); R='$R' clean"
 aa_fresh a4; exec 8> "$R/run/elara-apparmor.lock"; "$SB/flock" 8; go none $S; exec 8>&-
 check "A4 another run or its rollback is still going -> refused, nothing changed" bash -c "[ $rc = 1 ] && grep -q 'still going' '$R/all' && [ ! -e '$R/etc/apparmor.d/openclaw-chrome-headless-shell' ]"
 fi
@@ -324,6 +329,10 @@ zr_fresh(){ fresh "$1"; echo 60 > "$R/proc/sys/vm/swappiness"; echo 3 > "$R/proc
 zclean(){ [ ! -e "$R/etc/systemd/zram-generator.conf" ] && [ ! -e "$R/etc/sysctl.d/99-zram.conf" ] && grep -q 'apt-get remove' "$LOG" && grep -q 'modprobe -r zram' "$LOG"; }
 zr_fresh z1; go none $S
 check "Z1 failed proof -> rc 1, undone, one rollback" bash -c "[ $rc = 1 ] && [ \$(grep -c '!! rollback done' '$R/all') = 1 ] && $(declare -f zclean); R='$R' LOG='$LOG' zclean"
+zr_fresh z4; FAKE_ALG=zstd go none $S
+check "Z4 swap smaller than expected -> counts as failed, undone" bash -c "[ $rc = 1 ] && $(declare -f zclean); R='$R' LOG='$LOG' zclean"
+zr_fresh z5; FAKE_ALG=zstd FAKE_SIZE=600000000 go none $S
+check "Z5 swappiness not applied -> counts as failed, undone" bash -c "[ $rc = 1 ] && $(declare -f zclean); R='$R' LOG='$LOG' zclean"
 zr_fresh z2; FAKE_HANG="apt-get install" go hangup $S; check "Z2 dropped session during apt-get -> undone" zclean
 zr_fresh z3; FAKE_HANG="apt-get install" go ctrlc $S; check "Z3 Ctrl-C during apt-get -> undone" zclean
 fi

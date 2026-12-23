@@ -175,8 +175,9 @@ for l in vm deadman battery backup backup-test; do launchctl bootstrap "gui/$(id
 Wait about three minutes, then test the alerts (you should get a banner and a Telegram message) and the backup:
 ```sh
 ~/.local/libexec/elara/host/elara-deadman.sh --test
+~/.local/libexec/elara/host/elara-backup.sh --new-key
 ~/.local/libexec/elara/host/elara-backup.sh && ~/.local/libexec/elara/host/elara-backup.sh --test
 ```
 
 ## 8. Check
-Run the checklist in [operations.md](operations.md#health-check). Save the backup key in your password manager.
+Run the checklist in [operations.md](operations.md#health-check). Save the backup key (`~/.config/elara/backup.key`) in your password manager.

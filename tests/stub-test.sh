@@ -65,6 +65,7 @@ mk ssh <<'EOF'
 args=(); while [ $# -gt 0 ]; do case "$1" in -o) shift 2;; -t|-q) shift;; *) args+=("$1"); shift;; esac; done
 cmd="${args[*]:1}"
 echo "ssh $cmd" >> "$STUBLOG"
+[ -z "${FAKE_STALL:-}" ] || case "$cmd" in *"$FAKE_STALL"*) exec /bin/sleep 40;; esac   # starts, never returns
 [ "${FAKE_SSH_FAIL:-0}" = 1 ] && { echo "ssh: connect: Connection refused" >&2; exit 255; }
 case "$cmd" in
   *"systemctl poweroff"*) [ "${FAKE_POWEROFF:-ok}" = ok ] && { rm -f "$WD_FAKE_VZ"; echo POWEROFF-OK; exit 0; }; echo "sudo: a password is required" >&2; exit 1;;
@@ -74,7 +75,7 @@ case "$cmd" in
   *"/proc/uptime"*) echo 99999;;
   *"/dev/tcp"*) echo "${FAKE_TCP:-CLOSED}";;
   *"bash -s -- "*) cat >/dev/null; case "${FAKE_BRAIN:-ok}" in ok) echo "ok;googleai/gemini;0;1200;";; fb) echo "ok;zai/glm;1;3000;";; *) echo "fail;?;0;;status=error";; esac;;
-  *"-H bash -s"*) HOME="$FAKE_RH" bash -s;;
+  *"bash -s"*) HOME="$FAKE_RH" bash -s;;
   *"md5sum ~/elara-update-guest.sh"*) if [ -n "${FAKE_MD5:-}" ]; then echo "$FAKE_MD5  x"; else echo "$(md5 -q "$FAKE_GUESTHOME/elara-update-guest.sh")  x"; fi;;
   *"elara-update-guest.sh 20"*) echo "[stub guest] $cmd"; exit "${FAKE_GUEST_RC:-0}";;
   *elara-update.lock*) n=$(cat "$T_LOCK" 2>/dev/null || echo 0); [ "$n" = 0 ] && { echo "guest finished" >> "$NOTIFYLOG"; exit 0; }; echo $((n-1)) > "$T_LOCK"; exit 1;;
@@ -104,7 +105,7 @@ exit 0
 EOF
 mk lsof <<'EOF'
 #!/bin/bash
-echo "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME"; echo "lume 1 u 9u IPv4 0 0t0 TCP *:${FAKE_VNC_LISTEN:-59905} (LISTEN)"
+echo "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME"; [ -z "${FAKE_API_OPEN:-}" ] || echo "lume 1 u 9u IPv4 0 0t0 TCP *:7777 (LISTEN)"; echo "lume 1 u 9u IPv4 0 0t0 TCP *:${FAKE_VNC_LISTEN:-59905} (LISTEN)"
 EOF
 mk ipconfig <<'EOF'
 #!/bin/bash
@@ -151,6 +152,14 @@ EOF
 cp "$B/fake-dm" "$B/fake-dm-644"; chmod 644 "$B/fake-dm-644"
 export PATH="$B:$PATH" STUBLOG=$T/stub.log NOTIFYLOG=$T/notify.log FAKE_RH=$T/rh FAKE_GUESTHOME=$T/guesthome
 export DM_OSASCRIPT=$B/fake-osascript DM_SECURITY=$B/fake-security DM_CURL=$B/fake-curl FW_BIN=$B/fake-socketfilterfw
+# The real ssh against a server that accepts the connection and never says a word.
+mkdir -p "$T/mute"
+mute_on(){ python3 -c 'import socket,sys,time
+s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(50); open(sys.argv[1],"w").write(str(s.getsockname()[1])); time.sleep(100)' "$T/mute/port" & MUTE=$!
+  while [ ! -s "$T/mute/port" ]; do sleep 0.2; done
+  printf 'Host *\n  HostName 127.0.0.1\n  Port %s\n  UserKnownHostsFile /dev/null\n  IdentityFile /dev/null\n' "$(cat "$T/mute/port")" > "$T/mute/cfg"
+  printf '#!/bin/bash\nexec /usr/bin/ssh -F %s "$@"\n' "$T/mute/cfg" > "$T/mute/ssh"; chmod +x "$T/mute/ssh"; }
+mute_off(){ kill "$MUTE" 2>/dev/null; wait "$MUTE" 2>/dev/null; rm -f "$T/mute/port"; }
 reset_logs(){ : > "$STUBLOG"; : > "$NOTIFYLOG"; }
 want(){ [ "${ONLY:-all}" = all ] || [ "$ONLY" = "$1" ]; }
 ONLY=${1:-all}
@@ -238,7 +247,10 @@ reset_logs; FAKE_TCP=OPEN bash "$D" --fw-now > /dev/null 2>&1
 check "D6 VNC port reachable from the VM -> firewall alert" has "$NOTIFYLOG" "reachable on the Mac"
 rm -f "$T/state/vnc_probe_open" "$T/state/alert_mac_firewall"
 reset_logs; FAKE_VNC_LISTEN=61234 bash "$D" --fw-now > /dev/null 2>&1
-check "D6 lume on a random VNC port -> alert" has "$NOTIFYLOG" "random VNC port 61234"
+check "D6 lume on a random VNC port -> alert" has "$NOTIFYLOG" "port 61234 (not covered by pf)"
+rm -f "$T/state/alert_mac_firewall"
+reset_logs; FAKE_API_OPEN=1 bash "$D" --fw-now > /dev/null 2>&1
+check "D6 another lume port is open too -> both are probed, the extra one is named" bash -c "grep -q '/dev/tcp/192.0.2.10/59905' '$STUBLOG' && grep -q 'port 7777 (not covered by pf)' '$NOTIFYLOG'"
 rm -f "$T/state/alert_mac_firewall"
 reset_logs; FAKE_LUME_STATUS=stopped bash "$D" > /dev/null 2>&1
 check "D7 VM not running -> vm_down alert" has "$NOTIFYLOG" "vm_down"
@@ -247,6 +259,15 @@ check "D8 battery pause -> VM checks skipped, no alert" bash -c "grep -q 'paused
 reset_logs; KEY_EXPIRY="stubkey:$(date -v+5d +%F)" bash -c "sed -i '' 's/^KEY_EXPIRY=.*/KEY_EXPIRY=\"stubkey:$(date -v+5d +%F)\"/' '$ELARA_CONF'; bash '$D' > /dev/null 2>&1"
 check "D9 key expiring in 5 days -> reminder" has "$NOTIFYLOG" "expires on"
 sed -i '' 's/^KEY_EXPIRY=.*/KEY_EXPIRY=""/' "$ELARA_CONF"
+rm -f "$T/state"/alert_* "$T/state/vmrec_count"; echo r1 > "$T/state/vm-recoveries.log"; reset_logs; bash "$D" > /dev/null 2>&1
+printf 'r2\nr3\n' >> "$T/state/vm-recoveries.log"; bash "$D" > /dev/null 2>&1; echo 1 > "$T/state/alert_vm_autorecovery" 2>/dev/null; bash "$D" > /dev/null 2>&1
+check "D11 recoveries during the 24 h quiet time are counted in the next alert" bash -c "grep -q 'TG: .*(1 new)' '$NOTIFYLOG' && grep -q 'TG: .*(2 new)' '$NOTIFYLOG'"
+rm -f "$T/state"/alert_*; reset_logs; t0=$SECONDS; FAKE_STALL="channels status" GUEST_LIMIT=2 HB_RETRY_SEC=0 bash "$D" > /dev/null 2>&1; dt=$((SECONDS-t0))
+check "D12 a command in the VM never returns -> cut off, alert, the other checks still run" bash -c "[ $dt -lt 25 ] && grep -q 'TG: Elara ALERT \[vm_timeout\]' '$NOTIFYLOG' && grep -q 'cron list' '$STUBLOG'"
+reset_logs; bash "$D" > /dev/null 2>&1; check "D12 the next run works and reports the recovery" has "$NOTIFYLOG" "recovered \[vm_timeout\]"
+rm -f "$T/state"/alert_*; reset_logs; mute_on; t0=$SECONDS; GUEST_LIMIT=2 PATH="$T/mute:$PATH" bash "$D" > /dev/null 2>&1; dt=$((SECONDS-t0)); mute_off
+check "D13 the VM accepts the connection but never answers (real ssh) -> cut off, alert" bash -c "[ $dt -lt 25 ] && grep -q 'TG: Elara ALERT \[vm_timeout\]' '$NOTIFYLOG'"
+rm -f "$T/state"/alert_*
 reset_logs; bash "$D" --notify "hello stub" > /dev/null 2>&1
 check "D10 --notify -> both paths" bash -c "grep -q 'MAC: Elara hello stub' '$NOTIFYLOG' && grep -q 'TG: hello stub' '$NOTIFYLOG'"
 reset_logs; bash "$D" --notify 'bad: a.sqlite
@@ -266,6 +287,13 @@ echo big > "$T/rh/.openclaw/browser/cache.bin"; echo lock > "$T/rh/.openclaw/tmp
 python3 -c 'import sqlite3,sys;d=sqlite3.connect(sys.argv[1]);d.execute("create table t(x)");d.execute("insert into t values (42)");d.commit()' "$T/rh/.openclaw/agents/a.sqlite"
 mkdir -p "$T/rh/elsewhere"; cp "$T/rh/.openclaw/agents/a.sqlite" "$T/rh/elsewhere/linked.sqlite"
 ln -s "$T/rh/elsewhere/linked.sqlite" "$T/rh/.openclaw/agents/linked.sqlite"; ln -s "$T/nowhere" "$T/rh/.openclaw/agents/dangling.sqlite"
+rm -f "$T/backups"/* "$T/backup.key"
+for a in "" --test; do reset_logs; bash "$K" $a > "$T/bk.log" 2>&1; rc=$?
+  check "B8 no key, '${a:-daily run}' -> stops, alerts, creates no key and no backup" bash -c "[ $rc = 1 ] && grep -q 'key.*missing' '$NOTIFYLOG' && [ ! -e '$T/backup.key' ] && [ -z \"\$(ls '$T/backups')\" ]"; done
+rm -f "$T/backups"/* "$T/backup.key"; bash "$K" --new-key > "$T/bk.log" 2>&1; rc=$?; cp "$T/backup.key" "$T/key.first"
+check "B9 --new-key creates the key and nothing else" bash -c "[ $rc = 0 ] && [ \$(wc -c < '$T/backup.key') -gt 60 ] && [ -z \"\$(ls '$T/backups')\" ]"
+bash "$K" --new-key > "$T/bk.log" 2>&1; rc=$?
+check "B9 --new-key never overwrites a key" bash -c "[ $rc = 1 ] && cmp -s '$T/backup.key' '$T/key.first'"
 reset_logs; rm -f "$T/backups"/*; bash "$K" > "$T/bk.log" 2>&1; rc=$?
 f=$(ls "$T/backups"/elara-*.enc 2>/dev/null | head -1)
 check "B1 backup rc 0, encrypted file + checksum written" bash -c "[ $rc = 0 ] && [ -s '$f' ] && [ -s '$f.sha256' ]"
@@ -282,6 +310,10 @@ check "B2 restore test OK" bash -c "[ $rc = 0 ] && grep -q 'restore test OK' '$T
 cp "$f.sha256" "$T/sha.bak"; echo "0000  $(basename "$f")" > "$f.sha256"
 reset_logs; bash "$K" --test > "$T/bk.log" 2>&1; rc=$?; cp "$T/sha.bak" "$f.sha256"
 check "B3 bad checksum -> restore test fails and notifies" bash -c "[ $rc = 1 ] && grep -q 'checksum mismatch' '$NOTIFYLOG'"
+nb=$(ls "$T/backups" | wc -l); reset_logs; t0=$SECONDS; FAKE_STALL="bash -s" BK_LIMIT=2 bash "$K" > "$T/bk.log" 2>&1; rc=$?; dt=$((SECONDS-t0))
+check "B10 the VM never finishes -> cut off, alert, no partial file" bash -c "[ $rc = 1 ] && [ $dt -lt 20 ] && grep -q 'backup FAILED.*timed out' '$NOTIFYLOG' && [ \$(ls '$T/backups' | wc -l) = $nb ]"
+reset_logs; mute_on; t0=$SECONDS; BK_LIMIT=2 PATH="$T/mute:$PATH" bash "$K" > "$T/bk.log" 2>&1; rc=$?; dt=$((SECONDS-t0)); mute_off
+check "B10 the VM accepts the connection but never answers (real ssh) -> same" bash -c "[ $rc = 1 ] && [ $dt -lt 20 ] && grep -q 'backup FAILED.*timed out' '$NOTIFYLOG'"
 reset_logs; FAKE_SSH_FAIL=1 bash "$K" > "$T/bk.log" 2>&1; rc=$?
 check "B4 guest unreachable -> rc 1, notifies, no partial file left" bash -c "[ $rc = 1 ] && grep -q 'backup FAILED' '$NOTIFYLOG' && ! ls '$T/backups'/*.part >/dev/null 2>&1"
 reset_logs; FAKE_SSH_FAIL=1 BK_DM=$B/fake-dm-644 bash "$K" > /dev/null 2>&1
@@ -338,6 +370,8 @@ reset_logs; echo 2026.12.17 | DRY=1 UPD_DM=$B/fake-dm-644 bash "$U" 2026.12.17 >
 check "U6 brain check runs even if the dead man's switch is not executable" has "$NOTIFYLOG" "DM --brain-now"
 export T_LOCK=$T/lockcount; echo 1 > "$T_LOCK"; reset_logs; echo 2026.12.17 | FAKE_GUEST_RC=255 bash "$U" 2026.12.17 > "$T/up.log" 2>&1
 check "U7 connection lost, guest still rolling back -> alerts and brain check wait for it" bash -c "grep -E 'guest finished|--brain-now' '$NOTIFYLOG' | head -1 | grep -q 'guest finished'"
+reset_logs; t0=$SECONDS; echo 2026.12.17 | FAKE_STALL="elara-update-guest.sh 20" UPD_LIMIT=2 bash "$U" 2026.12.17 > "$T/up.log" 2>&1; rc=$?; dt=$((SECONDS-t0))
+check "U8 the update never returns -> cut off, alert, alerts back on" bash -c "[ $rc = 142 ] && [ $dt -lt 25 ] && grep -q 'DM --notify .*timed out' '$NOTIFYLOG' && grep -q 'launchctl bootstrap gui/.*/ai.elara.deadman.plist' '$STUBLOG'"
 check "U6 host scripts are committed as executable" bash -c "cd '$REPO' && [ -z \"\$(find scripts/host -name '*.sh' ! -perm -100)\" ]"
 unset UPD_DM
 fi

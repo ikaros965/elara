@@ -10,7 +10,7 @@
 # - --relock: lock again after restoring a backup. A restore makes the runtime user the owner of every file, so the
 #   lock is gone. Existing placeholders are then expected, but they must be empty.
 # Testing: the ORIGINAL ran once on the author's guest. THIS generic version is stub-tested only
-# (tests/guest-rollback-test.sh: L1-L15, fake commands; --relock is new and never ran for real).
+# (tests/guest-rollback-test.sh: L1-L16, fake commands; --relock is new and never ran for real).
 set -Eeuo pipefail
 PATH=/usr/sbin:/usr/bin:/bin   # nothing from /usr/local: root must not run what the assistant may have put there
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
@@ -107,7 +107,7 @@ find $OC -printf '%m\t%U\t%G\t%p\n' > $PERMS
 stat --printf '%a\t%u\t%g\t%n\n' $OC $POL $POL/openclaw-install-policy >> $PERMS
 tar -czf "$BK/lock-workspace-$TS.tgz" -C "$OC" workspace
 : > $CREATED
-chown -R $L:$L $BK; chmod 600 $BK/*; echo "  $PERMS ($(wc -l < $PERMS) entries)"
+for f in "$PERMS" "$CREATED" "$BK/lock-workspace-$TS.tgz"; do chown "$L:$L" "$f"; chmod 600 "$f"; done; echo "  $PERMS ($(wc -l < $PERMS) entries)"
 CHANGED=1
 
 step "3 install policy: root:root 755 (OpenClaw requires root/gateway-owned parent dir); window file stays admin-owned 644"

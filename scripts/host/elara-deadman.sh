@@ -12,7 +12,7 @@
 #
 # Store the alert token once (hidden prompt):  security add-generic-password -U -a "$USER" -s "$ALERT_KEYCHAIN_ITEM" -w
 # Testing: the ORIGINAL ran every 15 min on the author's Mac. THIS generic version is syntax-checked and stub-tested only
-# (tests/stub-test.sh deadman: D1-D10, fake ssh/lume/notifiers).
+# (tests/stub-test.sh deadman: D1-D13, fake ssh/lume/notifiers).
 set -uo pipefail
 # shellcheck source=../lib/common.sh
 . "$(dirname "$0")/../lib/common.sh" 2>/dev/null || . "$HOME/.local/libexec/elara/lib/common.sh"
@@ -56,10 +56,10 @@ notify_tg() {
   printf 'url = "https://api.telegram.org/bot%s/sendMessage"\ndata-urlencode = "chat_id=%s"\ndata-urlencode = "text=%s"\n' \
     "$tok" "$ALERT_CHAT_ID" "$txt" | "$CURL" -s --max-time 10 -K - >/dev/null 2>&1 || true
 }
-fire() {  # fire <type> <msg> [throttle-seconds]
+fire() {  # fire <type> <msg> [throttle-seconds]; returns 1 if it stayed quiet
   local type="$1" msg="$2" thr="${3:-$THROTTLE_SEC}" f="$STATE_DIR/alert_$1" now last
   now=$(date +%s)
-  if [ -f "$f" ]; then last=$(cat "$f" 2>/dev/null || echo 0); [ $((now-last)) -lt "$thr" ] && return 0; fi
+  if [ -f "$f" ]; then last=$(cat "$f" 2>/dev/null || echo 0); [ $((now-last)) -lt "$thr" ] && return 1; fi
   echo "$now" > "$f"
   echo "deadman: ALERT [$type] $msg" >&2
   notify_mac "Elara ALERT: $type" "$msg"
@@ -70,7 +70,12 @@ recover() {
   if [ -f "$f" ]; then rm -f "$f"; echo "deadman: recovered [$type]" >&2
     notify_mac "Elara recovered: $type" "OK again"; notify_tg "Elara recovered [$type]"; fi
 }
-guest() { ssh "${SSHO[@]}" "$ELARA_SSH_HOST" "$@"; }
+GUEST_LIMIT="${GUEST_LIMIT:-30}"; TMO=$STATE_DIR/vm_timed_out   # seconds per call; normal ones take under 3
+guest() {   # one command in the VM. No answer in time: cut off + alert, so that the next run can always start
+  elara_limit "$GUEST_LIMIT" ssh "${SSHO[@]}" "$ELARA_SSH_HOST" "$@"; local rc=$?
+  [ "$rc" != 142 ] || { touch "$TMO"; fire vm_timeout "The VM did not answer within ${GUEST_LIMIT} s; a check was cut off"; }
+  return "$rc"
+}
 
 if [ "${1:-}" = "--notify" ]; then notify_mac "Elara" "${2:-}"; notify_tg "${2:-}"; exit 0; fi
 if [ "${1:-}" = "--test" ]; then
@@ -89,7 +94,7 @@ BRAIN_FALLBACK_THROTTLE="${BRAIN_FALLBACK_THROTTLE:-86400}"
 brain_probe() {  # prints: ok|fail;provider/model;fallback(0/1);ms;reason
   local nonce="$1" key
   key="agent:main:brain-check-$(date +%Y%m%d)"
-  /usr/bin/perl -e 'alarm shift; exec @ARGV' "$BRAIN_WALL_SEC" \
+  elara_limit "$BRAIN_WALL_SEC" \
     ssh "${SSHO[@]}" "$ELARA_SSH_HOST" "cd / && sudo -n -u $RU -H bash -s -- $nonce $BRAIN_TIMEOUT $key" 2>/dev/null <<'REMOTE'
 export PATH=/usr/local/bin:$PATH
 n="$1"; to="$2"; key="$3"
@@ -143,9 +148,10 @@ vmrec_check() {
   [ -f "$log" ] || { echo 0 > "$f"; return 0; }
   cnt=$(wc -l < "$log" | tr -cd '0-9'); line=$(tail -1 "$log" | san)
   isnum "$cnt" || return 0
-  [ "$cnt" -gt "$last" ] && fire vm_autorecovery "INFO: watchdog auto-recovered the VM ($((cnt-last)) new). Latest: ${line}" 86400
+  [ "$cnt" -le "$last" ] || fire vm_autorecovery "INFO: watchdog auto-recovered the VM ($((cnt-last)) new). Latest: ${line}" 86400 || return 0   # quiet for now: count them in the next alert
   echo "$cnt" > "$f"
 }
+rm -f "$TMO"
 vmrec_check
 
 # --- Key expiry reminders (KEY_EXPIRY="name:YYYY-MM-DD|none ..."; names and dates only)
@@ -168,20 +174,23 @@ keyexp_check
 #     open, probing pauses for 24 h (one alert per day is enough).
 FW_BIN="${FW_BIN:-/usr/libexec/ApplicationFirewall/socketfilterfw}"
 fw_check() {
-  local bad="" st port ip res probed=0 pm="$STATE_DIR/vnc_probe_open" page
+  local bad="" st ports port open="" ip probed=0 pm="$STATE_DIR/vnc_probe_open" page
   st=$("$FW_BIN" --getglobalstate 2>/dev/null | grep -oE 'State = [0-9]+' | grep -oE '[0-9]+')
   case "$st" in 1) ;; 2) bad="firewall is in block-all mode";; *) bad="firewall is OFF";; esac
   "$FW_BIN" --getstealthmode 2>/dev/null | grep -c "stealth mode is on" >/dev/null || bad="${bad:+$bad; }stealth mode is off"
   page=999999; [ -f "$pm" ] && page=$(( $(date +%s) - $(stat -f %m "$pm") ))
-  port=$(lsof -nP -a -c lume -iTCP -sTCP:LISTEN 2>/dev/null | awk '$9 ~ /^\*:[0-9]+$/{sub(/^\*:/,"",$9); print $9; exit}')
+  ports=$(lsof -nP -a -c lume -iTCP -sTCP:LISTEN 2>/dev/null | awk '$9 ~ /^\*:[0-9]+$/{sub(/^\*:/,"",$9); print $9}' | sort -u)
   ip=$(ipconfig getifaddr "${WIFI_IF:-en0}" 2>/dev/null)
   if [ "$page" -lt 86400 ]; then
     bad="${bad:+$bad; }VNC port was reachable at the last probe (probing paused 24 h)"
-  elif isnum "$port" && [ -n "$ip" ]; then
-    [ "$port" = "$ELARA_VNC_PORT" ] || bad="${bad:+$bad; }lume runs on random VNC port $port (not covered by pf)"
-    res=$(guest "timeout 5 bash -c 'echo > /dev/tcp/$ip/$port' 2>/dev/null && echo OPEN || echo CLOSED" 2>/dev/null)
-    case "$res" in OPEN) probed=1; touch "$pm"; bad="${bad:+$bad; }VNC port $port is reachable on the Mac's Wi-Fi address";;
-                   CLOSED) probed=1; rm -f "$pm";; esac
+  elif [ -n "$ip" ]; then
+    for port in $ports; do   # every lume port that listens on all interfaces
+      [ "$port" = "$ELARA_VNC_PORT" ] || bad="${bad:+$bad; }lume also listens on port $port (not covered by pf)"
+      case "$(guest "timeout 5 bash -c 'echo > /dev/tcp/$ip/$port' 2>/dev/null && echo OPEN || echo CLOSED" 2>/dev/null)" in
+        OPEN) probed=1; open="$open $port";; CLOSED) probed=1;; esac
+    done
+    if [ -n "$open" ]; then touch "$pm"; bad="${bad:+$bad; }lume port$open is reachable on the Mac's Wi-Fi address"
+    elif [ "$probed" = 1 ]; then rm -f "$pm"; fi
   fi
   if [ -n "$bad" ]; then fire mac_firewall "$bad" 86400
   elif [ "$probed" = 1 ]; then recover mac_firewall; fi
@@ -204,12 +213,12 @@ if "$LUME" ls 2>/dev/null | awk -v n="$ELARA_VM" '$1==n' | grep -c running >/dev
 else fire vm_down "VM '$ELARA_VM' is not running (lume ls)"; exit 0; fi
 
 # 2. Gateway unit active?
-if guest "sudo -n -u $RU env XDG_RUNTIME_DIR=/run/user/\$(id -u $RU) systemctl --user is-active openclaw-gateway" 2>/dev/null | grep -c '^active$' >/dev/null; then
+if guest "sudo -n -u $RU env XDG_RUNTIME_DIR=/run/user/\$(id -u $RU) timeout -k 5 20 systemctl --user is-active openclaw-gateway" 2>/dev/null | grep -c '^active$' >/dev/null; then
   recover gateway_down
 else fire gateway_down "openclaw-gateway not active (or SSH unreachable)"; exit 0; fi
 
 # 3. Telegram freshness, tokenless, from the gateway's own channel status
-cs="$(guest "cd / && sudo -n -u $RU -H /usr/local/bin/openclaw channels status 2>/dev/null | grep -i telegram" 2>/dev/null | san || true)"
+cs="$(guest "cd / && sudo -n -u $RU -H timeout -k 5 20 /usr/local/bin/openclaw channels status 2>/dev/null | grep -i telegram" 2>/dev/null | san || true)"
 # "running, connected" exactly: a bare "connected" also matches "disconnected" and "not connected".
 if echo "$cs" | grep -c 'running, connected' >/dev/null; then
   tr_field=$(echo "$cs" | grep -oiE 'transport:[^,]*' | head -1)
@@ -222,7 +231,7 @@ else fire telegram_stale "Telegram not connected: ${cs:-<no status>}"; fi
 
 # 4. Missed scheduled jobs: the heartbeat cron's last run
 #    No readable last run is its own alert, never "healthy". One retry, because the CLI can fail during a restart.
-hb_row() { guest "cd / && sudo -n -u $RU -H /usr/local/bin/openclaw cron list 2>/dev/null | grep -i '$HEARTBEAT_CRON_NAME'" 2>/dev/null | san || true; }
+hb_row() { guest "cd / && sudo -n -u $RU -H timeout -k 5 20 /usr/local/bin/openclaw cron list 2>/dev/null | grep -i '$HEARTBEAT_CRON_NAME'" 2>/dev/null | san || true; }
 row=$(hb_row); hb=$(age_min "$row")
 if ! isnum "$hb"; then sleep "${HB_RETRY_SEC:-15}"; row=$(hb_row); hb=$(age_min "$row"); fi
 if [ -z "$row" ]; then
@@ -238,4 +247,5 @@ fi
 
 # 5. Brain check (interval-gated)
 brain_check 0
+[ -e "$TMO" ] || recover vm_timeout
 exit 0

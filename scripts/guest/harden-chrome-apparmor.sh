@@ -6,7 +6,7 @@
 #   profile unloaded and removed, gateway restarted once).
 # - Step 6 asks the agent to browse quotes.toscrape.com/js (a public scraping sandbox) as an end-to-end proof.
 # Testing: the ORIGINAL ran once on the author's guest (Ubuntu 24.04 arm64) and held across a cold boot. THIS generic
-# version is syntax-checked; only its rollback is stub-tested (tests/guest-rollback-test.sh: A1-A4).
+# version is syntax-checked; only its rollback is stub-tested (tests/guest-rollback-test.sh: A1-A6).
 set -Eeuo pipefail
 PATH=/usr/sbin:/usr/bin:/bin   # nothing from /usr/local: root must not run what the assistant may have put there
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
@@ -17,7 +17,7 @@ C=${ELARA_CONF:-/etc/elara/elara.conf}   # runs as root below, so nobody else ma
 # shellcheck disable=SC1090,SC1091
 . "$C"
 U=$ELARA_RUNTIME_USER; EH=/home/$U; EUID_=$(id -u "$U"); UNIT=openclaw-gateway.service; PORT=$ELARA_GATEWAY_PORT
-CHROME=$(ls -d "$ELARA_PLAYWRIGHT_DIR"/chromium_headless_shell-*/chrome-headless-shell-linux-arm64/chrome-headless-shell 2>/dev/null | sort -V | tail -1)
+CHROME=$(ls -d "$ELARA_PLAYWRIGHT_DIR"/chromium_headless_shell-*/chrome-headless-shell-linux-arm64/chrome-headless-shell 2>/dev/null | sort -V | tail -1) || CHROME=""
 PROF=/etc/apparmor.d/openclaw-chrome-headless-shell; PNAME=openclaw-chrome-headless-shell
 SYS=/etc/sysctl.d/99-chromium-userns.conf; BK=$ELARA_GUEST_BACKUPS/99-chromium-userns.conf.bak-apparmor; OLD_VAL=1
 KEY=kernel.apparmor_restrict_unprivileged_userns
@@ -70,7 +70,7 @@ exec 9> /run/elara-apparmor.lock   # held until this process ends, rollback incl
 flock -n 9 || { echo "another run or its rollback is still going - stop (nothing changed)"; exit 1; }
 
 step "1 preflight"
-[ -n "$CHROME" ] && test -x "$CHROME"
+[ -x "$CHROME" ] || { echo "  no headless Chromium in $ELARA_PLAYWRIGHT_DIR (run harden-runtime-user.sh first) - stop (nothing changed)"; exit 1; }
 aa-enabled -q
 OLD_VAL=$(sysctl -n $KEY)
 as_elara systemctl --user is-active --quiet $UNIT
@@ -99,9 +99,9 @@ profile openclaw-chrome-headless-shell @PWDIR@/chromium_headless_shell-*/chrome-
 EOF
 sed -i "s#@PWDIR@#$ELARA_PLAYWRIGHT_DIR#" "$PROF"
 chmod 644 "$PROF"
-apparmor_parser -Q "$PROF" && echo "  syntax ok"
+apparmor_parser -Q "$PROF"; echo "  syntax ok"
 apparmor_parser -r "$PROF"
-grep -q "^$PNAME (unconfined)" /sys/kernel/security/apparmor/profiles && echo "  loaded: $PNAME (unconfined)"
+grep -q "^$PNAME (unconfined)" /sys/kernel/security/apparmor/profiles; echo "  loaded: $PNAME (unconfined)"
 
 step "4 restore system-wide restriction ($KEY=1) and persist it"
 cat > "$SYS" <<EOF

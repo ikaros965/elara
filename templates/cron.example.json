@@ -23,7 +23,7 @@
       "schedule": { "kind": "cron", "expr": "0 9 * * 0", "tz": "Europe/London" },
       "sessionTarget": "isolated",
       "payload": { "kind": "agentTurn", "lightContext": true, "toolsAllow": ["read", "ls", "memory_search", "memory_get"],
-                   "message": "Weekly report: read health/brain-check.tsv (if present) and summarise how often each model answered and how often a fallback was needed. Keep it to 5 lines." },
+                   "message": "Weekly report: read this week's notes in memory/ and summarise what was done and what is still open. Keep it to 5 lines." },
       "delivery": { "mode": "announce", "target": "owner", "channel": "telegram" }
     }
   ]

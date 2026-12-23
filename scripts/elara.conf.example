@@ -19,7 +19,7 @@ ELARA_STATE_DIR="$HOME/.elara/state"   # watchdog + dead-man state
 ELARA_LOG_DIR="$HOME/Library/Logs"
 ELARA_LIBEXEC="$HOME/.local/libexec/elara"   # where install-launchd.sh copies the host scripts
 ELARA_BACKUP_DIR="$HOME/.elara-backups"
-ELARA_BACKUP_KEY="$HOME/.config/elara/backup.key"   # created on first backup; keep a copy in a password manager
+ELARA_BACKUP_KEY="$HOME/.config/elara/backup.key"   # created once with elara-backup.sh --new-key; keep a copy in a password manager
 ELARA_BACKUP_KEEP="7"
 
 # --- Alerts (dead man's switch) ------------------------------------------------
