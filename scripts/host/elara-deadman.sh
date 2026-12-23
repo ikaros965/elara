@@ -31,6 +31,15 @@ OSASCRIPT=${DM_OSASCRIPT:-/usr/bin/osascript}; SECURITY=${DM_SECURITY:-/usr/bin/
 # Guest-derived text is sanitized before use: printable ASCII, no quotes/backtick/$/backslash, max 200 chars.
 san() { LC_ALL=C tr -cd '[:print:]' | tr -d '"'"'"'\140\044\134' | cut -c1-200; }
 isnum() { case "${1:-}" in ''|*[!0-9]*) return 1;; *) return 0;; esac; }
+# OpenClaw prints ages as "just now", "12m ago", "3h ago" or "2d ago" (older ones as a date). Prints the first age in
+# $1 as whole minutes, or nothing if there is none: "unreadable" must never be mistaken for "fresh".
+age_min() {
+  local t n
+  t=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | grep -oE 'just now|[0-9]+[smhdw] ago' | head -1)
+  n=${t%%[!0-9]*}
+  case "$t" in 'just now'|*'s ago') echo 0;; *'m ago') echo "$n";; *'h ago') echo $((n*60));;
+               *'d ago') echo $((n*1440));; *'w ago') echo $((n*10080));; esac
+}
 
 # Text goes in as argv, never into the AppleScript source, so guest text can't inject AppleScript.
 notify_mac() {
@@ -39,11 +48,13 @@ notify_mac() {
 }
 # The token is fed to curl through a -K config on stdin, so it never appears in ps/argv.
 notify_tg() {
-  local tok
+  local tok txt
+  # A line break or a bare quote inside a quoted -K value makes curl reject the whole config (exit 26).
+  txt=$(printf '%s' "$1" | tr '\r\n\t' '   ' | sed 's/[\\"]/\\&/g')
   tok="$("$SECURITY" find-generic-password -w -s "$ALERT_KEYCHAIN_ITEM" -a "$USER" 2>/dev/null)"
   [ -n "$tok" ] || return 0
   printf 'url = "https://api.telegram.org/bot%s/sendMessage"\ndata-urlencode = "chat_id=%s"\ndata-urlencode = "text=%s"\n' \
-    "$tok" "$ALERT_CHAT_ID" "$1" | "$CURL" -s --max-time 10 -K - >/dev/null 2>&1 || true
+    "$tok" "$ALERT_CHAT_ID" "$txt" | "$CURL" -s --max-time 10 -K - >/dev/null 2>&1 || true
 }
 fire() {  # fire <type> <msg> [throttle-seconds]
   local type="$1" msg="$2" thr="${3:-$THROTTLE_SEC}" f="$STATE_DIR/alert_$1" now last
@@ -199,24 +210,31 @@ else fire gateway_down "openclaw-gateway not active (or SSH unreachable)"; exit 
 
 # 3. Telegram freshness, tokenless, from the gateway's own channel status
 cs="$(guest "cd / && sudo -n -u $RU -H /usr/local/bin/openclaw channels status 2>/dev/null | grep -i telegram" 2>/dev/null | san || true)"
-if echo "$cs" | grep -ci connected >/dev/null; then
-  age=0
-  m=$(echo "$cs" | grep -oiE "transport:[0-9]+m" | grep -oE "[0-9]+" | head -1 || true)
-  h=$(echo "$cs" | grep -oiE "transport:[0-9]+h" | grep -oE "[0-9]+" | head -1 || true)
-  isnum "$m" && age="$m"; isnum "$h" && age=$(( h * 60 ))
-  if [ "$age" -gt "$STALE_TRANSPORT_MIN" ]; then fire telegram_stale "Telegram transport stale (~${age}m)"; else recover telegram_stale; fi
+# "running, connected" exactly: a bare "connected" also matches "disconnected" and "not connected".
+if echo "$cs" | grep -c 'running, connected' >/dev/null; then
+  tr_field=$(echo "$cs" | grep -oiE 'transport:[^,]*' | head -1)
+  age=$(age_min "$tr_field")
+  if [ -z "$tr_field" ]; then recover telegram_stale   # this version/mode reports no transport age
+  elif ! isnum "$age"; then fire telegram_stale "Telegram transport age unreadable ($tr_field)"
+  elif [ "$age" -gt "$STALE_TRANSPORT_MIN" ]; then fire telegram_stale "Telegram transport stale (~${age}m)"
+  else recover telegram_stale; fi
 else fire telegram_stale "Telegram not connected: ${cs:-<no status>}"; fi
 
 # 4. Missed scheduled jobs: the heartbeat cron's last run
-row="$(guest "cd / && sudo -n -u $RU -H /usr/local/bin/openclaw cron list 2>/dev/null | grep -i '$HEARTBEAT_CRON_NAME'" 2>/dev/null | san || true)"
-hb=-1
-m=$(echo "$row" | grep -oiE "[0-9]+m ago" | grep -oE "[0-9]+" | head -1 || true)
-h=$(echo "$row" | grep -oiE "[0-9]+h ago" | grep -oE "[0-9]+" | head -1 || true)
-d=$(echo "$row" | grep -oiE "[0-9]+d ago" | grep -oE "[0-9]+" | head -1 || true)
-isnum "$m" && hb="$m"; isnum "$h" && hb=$(( h * 60 )); isnum "$d" && hb=$(( d * 1440 ))
-if [ "$hb" -ge 0 ] && [ "$hb" -gt "$HEARTBEAT_OVERDUE_MIN" ]; then
-  fire heartbeat_overdue "Missed scheduled jobs: '$HEARTBEAT_CRON_NAME' last ran ${hb}m ago"
-else recover heartbeat_overdue; fi
+#    No readable last run is its own alert, never "healthy". One retry, because the CLI can fail during a restart.
+hb_row() { guest "cd / && sudo -n -u $RU -H /usr/local/bin/openclaw cron list 2>/dev/null | grep -i '$HEARTBEAT_CRON_NAME'" 2>/dev/null | san || true; }
+row=$(hb_row); hb=$(age_min "$row")
+if ! isnum "$hb"; then sleep "${HB_RETRY_SEC:-15}"; row=$(hb_row); hb=$(age_min "$row"); fi
+if [ -z "$row" ]; then
+  fire heartbeat_unknown "Can't check scheduled jobs: no '$HEARTBEAT_CRON_NAME' job in the cron list, or the list failed"
+elif ! isnum "$hb"; then
+  fire heartbeat_unknown "Can't check scheduled jobs: '$HEARTBEAT_CRON_NAME' has no readable last run (never ran, or over a week ago)"
+else
+  recover heartbeat_unknown
+  if [ "$hb" -gt "$HEARTBEAT_OVERDUE_MIN" ]; then
+    fire heartbeat_overdue "Missed scheduled jobs: '$HEARTBEAT_CRON_NAME' last ran ${hb}m ago"
+  else recover heartbeat_overdue; fi
+fi
 
 # 5. Brain check (interval-gated)
 brain_check 0

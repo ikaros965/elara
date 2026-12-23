@@ -8,14 +8,15 @@
 #                               record the rotation, reload/restart, re-check. Telegram: a revoked token is never restored.
 # Secrets file layout: see templates/secrets.example.json. Adjust NAMES / check_one for your own providers.
 # Test hooks (fake data only): ES_SECRETS, ES_RB (paths); ES_FAKE_HTTP=<code|timeout> or ES_FAKE_HTTP_SEQ="429,200";
-#   ES_FAKE_ACTIVATE=ok|fail; ES_RETRY_WAIT (seconds).
+#   ES_FAKE_ACTIVATE=ok|fail; ES_RETRY_WAIT, ES_RUN_TIMEOUT (seconds).
 # Testing: the ORIGINAL (with more subcommands) ran on the author's guest. THIS trimmed version is stub-tested only
-# (tests/stub-test.sh keyset: K1-K8).
+# (tests/stub-test.sh keyset: K1-K9).
 import json, os, sys, time, secrets as rnd, subprocess, urllib.request, urllib.error
 HOME = os.path.expanduser("~")
 SECRETS = os.environ.get("ES_SECRETS", HOME + "/.config/openclaw-secrets/secrets.json")
 RB = os.environ.get("ES_RB", HOME + "/.config/openclaw-secrets")   # rotated.log lives next to the secrets file
 WAIT = float(os.environ.get("ES_RETRY_WAIT", "10"))
+RUN_TIMEOUT = float(os.environ.get("ES_RUN_TIMEOUT", "180"))
 UA = "Mozilla/5.0 (X11; Ubuntu; Linux aarch64) elara-secrets/1.1"
 NAMES = {"googleai": ("providers", "googleai"), "nvidia": ("providers", "nvidia"), "zai": ("providers", "zai"),
          "groq": ("providers", "groq"), "tavily": ("tavily", "apiKey"),
@@ -82,7 +83,9 @@ def probe(sp, names):
         worst = max(worst, {"OK": 0, "UNKNOWN": 1, "REJECTED": 2}[v])
     return {0: 0, 1: 3, 2: 1}[worst]
 
-def run(cmd): return subprocess.run(cmd, capture_output=True, text=True, timeout=180).returncode
+def run(cmd):   # a hang is a failure (124), never a crash halfway through a rotation
+    try: return subprocess.run(cmd, capture_output=True, text=True, timeout=RUN_TIMEOUT).returncode
+    except subprocess.TimeoutExpired: print(f"  timed out after {RUN_TIMEOUT:g}s: {' '.join(cmd)}"); return 124
 def activate(name):   # telegram + gateway token need a restart; API keys: atomic `secrets reload`
     if os.environ.get("ES_FAKE_ACTIVATE"): return os.environ["ES_FAKE_ACTIVATE"] == "ok"
     if name in ("telegram", "gateway"):
@@ -129,8 +132,12 @@ def setkey(name, generate):
         print("!! telegram: the gateway did not come up cleanly on the new token. The new token is KEPT (the old one is")
         print("   revoked). Check `systemctl --user status openclaw-gateway`; do not paste the old token back."); return 1
     if old is None: print("!! check failed and there was no old value to restore"); return 1
-    S[a][b] = old; write_private(SECRETS, S); mark(name, "reverted"); activate(name)
-    print(f"!! {name}: the new value failed after loading -> old value restored and reloaded. Do NOT revoke the old key."); return 1
+    S[a][b] = old; write_private(SECRETS, S); mark(name, "reverted")
+    if activate(name): print(f"!! {name}: the new value failed after loading -> old value restored and reloaded. Do NOT revoke the old key.")
+    else:
+        print(f"!! {name}: the new value failed after loading -> old value restored in the file, but the gateway did not reload it.")
+        print("   Do NOT revoke the old key. Restart the gateway, then check: systemctl --user restart openclaw-gateway")
+    return 1
 
 
 if __name__ == "__main__":

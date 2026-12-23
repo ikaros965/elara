@@ -3,8 +3,9 @@
 # Run:  ssh -t <guest> 'sudo bash ~/harden-zram.sh'
 # - zram0 = min(ram/4, 768) MB, zstd, swap priority 100; vm.swappiness=100, vm.page-cluster=0.
 # - No reboot, no gateway restart. Prints no secrets.
-# - Any error => rollback once (swap off, package removed if we installed it, files removed, old sysctl values back).
-# Testing: the ORIGINAL ran once on the author's guest. THIS generic version is syntax-checked only.
+# - Any error, Ctrl-C or dropped session => rollback once (swap off, package removed if we installed it, files removed, old sysctl values back).
+# Testing: the ORIGINAL ran once on the author's guest. THIS generic version is syntax-checked;
+# only its rollback is stub-tested (tests/guest-rollback-test.sh: Z1-Z3).
 set -Eeuo pipefail
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 cd /
@@ -14,12 +15,14 @@ CONF=/etc/systemd/zram-generator.conf; SYSF=/etc/sysctl.d/99-zram.conf
 . "${ELARA_CONF:-/etc/elara/elara.conf}" || { echo "missing ${ELARA_CONF:-/etc/elara/elara.conf}"; exit 1; }
 BK=$ELARA_GUEST_BACKUPS; A=$ELARA_ADMIN_USER; TS=$(date +%Y%m%d-%H%M)
 OLD_SW=$(cat /proc/sys/vm/swappiness); OLD_PC=$(cat /proc/sys/vm/page-cluster)
-CHANGED=0; PKG_NEW=0; CUR=preflight
+CHANGED=0; PKG_NEW=0; RB_DONE=0; CUR=preflight
+SIGLOG=/var/log/harden-zram-rollback.log
 
 step(){ CUR="$*"; echo; echo "== $*"; }
 rollback(){
-  trap - ERR; set +e
+  trap - ERR; trap '' HUP INT TERM; set +e
   [ "$BASHPID" = "$$" ] || exit 1            # only the main shell rolls back
+  [ "$RB_DONE" = 0 ] || exit 1; RB_DONE=1    # and only once
   echo "!! FAILED at: $CUR"
   [ "$CHANGED" = 1 ] || exit 1
   echo "!! rolling back"
@@ -27,12 +30,23 @@ rollback(){
   systemctl stop dev-zram0.swap systemd-zram-setup@zram0.service 2>/dev/null
   [ "$PKG_NEW" = 1 ] && apt-get remove -y -o DPkg::Lock::Timeout=120 systemd-zram-generator >/dev/null 2>&1
   rm -f "$CONF" "$SYSF"
+  modprobe -r zram 2>/dev/null               # else /dev/zram0 stays and the next run stops at preflight
   systemctl daemon-reload
   sysctl -qw vm.swappiness="$OLD_SW" vm.page-cluster="$OLD_PC"
   echo "!! rollback done: swap $(swapon --noheadings | wc -l) devices, swappiness=$(cat /proc/sys/vm/swappiness), page-cluster=$(cat /proc/sys/vm/page-cluster)"
   exit 1
 }
+# A dropped SSH session (HUP), Ctrl-C (INT) or TERM rolls back too. After a HUP the terminal is gone: log to a file.
+on_signal(){
+  trap '' HUP INT TERM
+  if [ "$1" = HUP ]; then
+    if { : >> "$SIGLOG"; } 2>/dev/null; then exec >> "$SIGLOG" 2>&1; else exec > /dev/null 2>&1; fi
+    date -u +%FT%TZ
+  fi
+  echo "!! interrupted (SIG$1)"; rollback; exit 1
+}
 trap rollback ERR
+trap 'on_signal HUP' HUP; trap 'on_signal INT' INT; trap 'on_signal TERM' TERM
 
 step "1 preflight"
 [ "$(swapon --noheadings | wc -l)" = 0 ] || { echo "  swap already active — stop (review first)"; swapon --show; exit 1; }
@@ -93,5 +107,5 @@ echo "  setup unit: $(systemctl is-active systemd-zram-setup@zram0.service), swa
 [ "$(systemctl is-active dev-zram0.swap)" = active ]
 
 step "7 finalize"
-trap - ERR
+trap - ERR HUP INT TERM
 echo; echo "DONE. zram0 active (zstd, prio 100). Persists via $CONF + $SYSF; verify at the next planned reboot."

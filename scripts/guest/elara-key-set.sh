@@ -7,7 +7,7 @@
 # FIRST (a rejected key changes nothing), then stores it, records the rotation, reloads and re-checks.
 # Exit: 0 = done (revoke the old key now), 1 = failed (old key still in use; do NOT revoke), 3 = UNKNOWN (do NOT revoke yet).
 # Testing: the ORIGINAL ran on the author's guest. THIS generic version is syntax-checked and stub-tested only
-# (tests/stub-test.sh keyset: K1-K8, fake sudo, fake HTTP).
+# (tests/stub-test.sh keyset: K1-K9, fake sudo, fake HTTP).
 set -u
 # shellcheck disable=SC1090,SC1091
 . "${ELARA_CONF:-/etc/elara/elara.conf}" || { echo "missing ${ELARA_CONF:-/etc/elara/elara.conf}"; exit 2; }

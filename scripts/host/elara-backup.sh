@@ -1,5 +1,5 @@
 #!/bin/bash
-# elara-backup.sh — daily encrypted copy of the runtime user's ~/.openclaw (minus browser, tmp, caches) on the Mac.
+# elara-backup.sh — daily encrypted copy of the runtime user's ~/.openclaw (minus browser, tmp and cache folders) on the Mac.
 #   elara-backup.sh          back up now (launchd ai.elara.backup, daily)
 #   elara-backup.sh --test   restore test: decrypt the newest copy into a temp folder, verify, delete it.
 #                            Never touches the VM. Any failure exits non-zero and notifies.
@@ -21,7 +21,7 @@ umask 077; mkdir -p "$DEST" "$(dirname "$KEY")"
 dec(){ openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass fd:3 3<"$KEY" -in "$1"; }
 
 if [ "${1:-}" = "--test" ]; then
-  tfail(){ elara_log "RESTORE TEST FAILED: $*"; "$DM" --notify "Elara backup restore test FAILED: $*"; exit 1; }
+  tfail(){ elara_log "RESTORE TEST FAILED: $*"; bash "$DM" --notify "Elara backup restore test FAILED: $*"; exit 1; }
   f=$(find "$DEST" -maxdepth 1 -name 'elara-*.enc' -print0 2>/dev/null | xargs -0 ls -1t 2>/dev/null | head -1)
   [ -n "$f" ] || tfail "no backup found"
   (cd "$DEST" && shasum -a 256 -c "$(basename "$f").sha256" >/dev/null 2>&1) || tfail "checksum mismatch on $(basename "$f")"
@@ -42,15 +42,17 @@ out="$DEST/elara-$(date +%Y%m%d-%H%M).tar.gz.enc"; tmp="$out.part"
 ssh -o BatchMode=yes -o ConnectTimeout=10 "$ELARA_SSH_HOST" "cd / && sudo -n -u $RU -H bash -s" <<'GUEST' \
   | openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 -pass fd:3 3<"$KEY" -out "$tmp"
 set -e; S=$(mktemp -d); trap 'rm -rf "$S"' EXIT; cd ~/.openclaw
-tar -cf - --exclude=./browser --exclude=./tmp --exclude='*cache*' --exclude='*.sqlite-wal' --exclude='*.sqlite-shm' . | tar -xf - -C "$S"
-find . -name '*.sqlite' -not -path './browser/*' -not -path './tmp/*' | while read -r f; do
-  rm -f "$S/$f"
+# ONE list decides what is left out, for the files and for the SQLite snapshots: ./browser, ./tmp, and folders that are
+# caches by their exact name. Never by a pattern like *cache*, and never inside ./workspace (the assistant's notes).
+keep(){ find . \( -path ./browser -o -path ./tmp -o \( -type d \( -name cache -o -name .cache \) ! -path './workspace/*' \) \) -prune -o "$@"; }
+keep ! -name '*.sqlite' ! -name '*.sqlite-wal' ! -name '*.sqlite-shm' -print0 | tar --no-recursion --null -cf - -T - | tar -xf - -C "$S"
+keep -type f -name '*.sqlite' -print | while read -r f; do
   python3 -c 'import sqlite3,sys;s=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True);d=sqlite3.connect(sys.argv[2]);s.backup(d);d.close()' "$f" "$S/$f"
 done
 tar -czf - -C "$S" .
 GUEST
 rc=$?
-if [ "$rc" -ne 0 ] || [ ! -s "$tmp" ]; then rm -f "$tmp"; elara_log "FAILED (rc=$rc)"; "$DM" --notify "Elara backup FAILED $(date +%F) (rc=$rc)"; exit 1; fi
+if [ "$rc" -ne 0 ] || [ ! -s "$tmp" ]; then rm -f "$tmp"; elara_log "FAILED (rc=$rc)"; bash "$DM" --notify "Elara backup FAILED $(date +%F) (rc=$rc)"; exit 1; fi
 mv "$tmp" "$out"; (cd "$DEST" && shasum -a 256 "$(basename "$out")" > "$(basename "$out").sha256")
 find "$DEST" -maxdepth 1 -name 'elara-*.enc' -print0 | xargs -0 ls -1t | tail -n +$((KEEP+1)) | while read -r old; do rm -f "$old" "$old.sha256"; done
 elara_log "ok: $(basename "$out") $(du -h "$out" | cut -f1)"

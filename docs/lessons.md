@@ -32,7 +32,8 @@ Each one cost at least an hour to find. Versions matter: OpenClaw 2026.12.14–1
     timer the assistant can't reach.
 11. **Judge tests by file state, not by the model's words.** A model may report success that didn't happen.
 12. **Close the VM console port with pf.** lume opens a VNC console on all interfaces, and the macOS Application
-    Firewall didn't close it for us. A pf anchor that allows the port on loopback only did.
+    Firewall didn't close it for us. A pf anchor that allows the port on loopback only did. Lume 0.6.0 and later can switch the console off instead
+    (`--vnc disabled`, not tested by us; see operations.md).
 13. **Use a targeted AppArmor profile, not a global switch.** Chromium needs unprivileged user namespaces. Granting
     only Chromium that (Ubuntu's own browser pattern) keeps the restriction for everything else.
 14. **Keys out of the config, and out of the backups.** Every config backup and archive used to carry plaintext

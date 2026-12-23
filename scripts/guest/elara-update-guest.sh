@@ -6,12 +6,15 @@
 # Settings: /etc/elara/elara.conf (ELARA_RUNTIME_USER, ELARA_POLICY_DIR, ELARA_PLAYWRIGHT_DIR, ELARA_GUEST_BACKUPS,
 # ELARA_UPDATE_PLUGINS). Optional expectations: EXPECT_CRON_JOBS, EXPECT_SKILLS (checks are skipped when unset).
 # Testing: the ORIGINAL ran one real update on the author's guest (Ubuntu 24.04 arm64, OpenClaw 2026.12.14 -> .16) and
-# many read-only re-checks. THIS generic version is syntax-checked only.
+# many read-only re-checks. THIS generic version is stub-tested only (tests/guest-rollback-test.sh: P1-P5: failed check,
+# dropped session, Ctrl-C, rerun; the step-9 checks themselves are not covered).
 #
 # Steps: preflight+baselines -> verify package (registry signatures, provenance, integrity) -> review (changelog,
 # update dry-run) + typed "yes" -> stop gateway -> backup -> npm install -g --ignore-scripts + ONLY openclaw's own
 # postinstall -> delegation key off -> maintenance window: pinned plugin reinstall -> window closed -> doctor
 # (safe migrations) -> start -> checks. Any failure after the backup => ONE rollback (old core + restore tarball).
+# Ctrl-C, TERM and a dropped SSH session count as failures; after a dropped session, read
+# /var/log/elara-update-rollback.log.
 set -Eeu   # no pipefail: early-exiting readers (head, grep -q) must not turn passing checks into failures
 cd /
 TO="${1:-}"; [[ "$TO" =~ ^20[0-9]{2}\.[0-9]{1,2}\.[0-9]{1,2}$ ]] || { echo "usage: $0 <version like 2026.12.16>"; exit 2; }
@@ -31,6 +34,7 @@ ADMIN=$ELARA_ADMIN_USER
 CHANGED=0; GW_STOPPED=0; CUR=preflight; FROM=""; TARBALL=""; CORECOPY=""; V=""
 FAIL_AT="${FAIL_AT:-}"   # dry-run test hook: 4 | 8 | 9 forces a failure at that step
 force_fail(){ if [ "$FAIL_AT" = "$1" ]; then echo "  [test] forced failure at step $1"; return 1; fi; return 0; }
+SIGLOG=/var/log/elara-update-rollback.log
 LOCK=/run/elara-update-rollback.lock; [ "$(id -u)" = 0 ] || LOCK=/tmp/elara-update-dry.lock
 
 step(){ CUR="$*"; echo; echo "== $*"; }
@@ -63,7 +67,7 @@ PB
 }
 
 rollback(){
-  trap - ERR; set +e
+  trap - ERR; trap '' HUP INT TERM; set +e
   [ "$BASHPID" = "$$" ] || exit 1
   mkdir "$LOCK" 2>/dev/null || { echo "!! rollback already ran — not repeating"; exit 1; }
   echo "!! FAILED at: $CUR"
@@ -96,7 +100,17 @@ rollback(){
   else echo "!! rollback done but Telegram NOT connected — check manually (no further restarts)"; fi
   rmdir "$LOCK"; exit 1
 }
+# A dropped SSH session (HUP), Ctrl-C (INT) or TERM rolls back too. After a HUP the terminal is gone: log to a file.
+on_signal(){
+  trap '' HUP INT TERM
+  if [ "$1" = HUP ]; then
+    if { : >> "$SIGLOG"; } 2>/dev/null; then exec >> "$SIGLOG" 2>&1; else exec > /dev/null 2>&1; fi
+    date -u +%FT%TZ
+  fi
+  echo "!! interrupted (SIG$1)"; rollback; exit 1
+}
 trap rollback ERR
+trap 'on_signal HUP' HUP; trap 'on_signal INT' INT; trap 'on_signal TERM' TERM
 # on ANY exit: close the install window, remove the ~0.7 GB package-verification folder
 on_exit(){ win_close >/dev/null 2>&1; [ -n "$V" ] && as_elara rm -rf "$V" 2>/dev/null; return 0; }
 trap on_exit EXIT
@@ -116,7 +130,7 @@ cronb(){ oc cron list --json | python3 -c '
 import json,sys;d=json.load(sys.stdin);j=d.get("jobs",d)
 print(json.dumps(sorted([[x["name"],x.get("schedule"),(x.get("payload") or {}).get("model"),(x.get("payload") or {}).get("toolsAllow"),x.get("enabled")] for x in j]),sort_keys=True))'; }
 effective_tools(){  # $1 = session key; one cheap agent turn, then the tool catalog that session actually got
-  as_elara sh -c "cd $EH && timeout 300 /usr/local/bin/openclaw agent --agent main --session-key $1 --thinking off --timeout 240 --json -m 'Reply with exactly: UPDATE CHECK OK' 2>&1" | grep -q "UPDATE CHECK OK" || return 1
+  as_elara sh -c "cd $EH && timeout --foreground 300 /usr/local/bin/openclaw agent --agent main --session-key $1 --thinking off --timeout 240 --json -m 'Reply with exactly: UPDATE CHECK OK' 2>&1" | grep -q "UPDATE CHECK OK" || return 1
   as_elara python3 - "$1" <<'PY'
 import sqlite3,json,sys
 db=sqlite3.connect("file:"+__import__("os").path.expanduser("~/.openclaw/agents/main/agent/openclaw-agent.sqlite")+"?mode=ro",uri=True)
@@ -159,7 +173,7 @@ chk "SQLite schemas current (version = expected, pending 0)" 'schemas_current'
 echo "  doctor lint findings: $(oc doctor --lint --non-interactive --json | python3 -c 'import json,sys;s=sys.stdin.read();d=json.loads(s[s.index("{"):]);print(", ".join(sorted({f["checkId"].split("/")[-1]+":"+f["severity"] for f in d.get("findings",[])})) or "none")' 2>/dev/null || echo "?")"
 subagent_tools(){  # best effort: ask for one sub-agent, then read the newest sub-agent session's tool catalog
   local t0; t0=$(date +%s)
-  as_elara sh -c "cd $EH && timeout 300 /usr/local/bin/openclaw agent --agent main --session-key agent:main:update-sub-$TS --thinking off --timeout 240 --json -m 'Use sessions_spawn once to start a sub-agent with the task: reply OK. Then reply SPAWNED.' >/dev/null 2>&1"
+  as_elara sh -c "cd $EH && timeout --foreground 300 /usr/local/bin/openclaw agent --agent main --session-key agent:main:update-sub-$TS --thinking off --timeout 240 --json -m 'Use sessions_spawn once to start a sub-agent with the task: reply OK. Then reply SPAWNED.' >/dev/null 2>&1"
   as_elara python3 - "$t0" "$(cat "$WORK/tools.before.json")" <<'PY'
 import sqlite3,json,sys
 t0=int(sys.argv[1])*1000; allowed=set(json.loads(sys.argv[2]))
@@ -237,7 +251,7 @@ fi
 
 # ---------------------------------------------------------------------------------------------------------
 step "4 stop gateway + backup (data tarball + offline copy of the current core)"
-gw stop; GW_STOPPED=1
+GW_STOPPED=1; gw stop   # flag first: an interrupt during the stop must start the gateway again
 TARBALL=$WORK/openclaw-home-$FROM.tgz; CORECOPY=$WORK/openclaw-core-$FROM
 echo "  /usr/local/bin/openclaw -> $(readlink /usr/local/bin/openclaw)" | tee "$WORK/bin-symlink.txt"
 force_fail 4   # test hook: simulates e.g. a tar failure here
@@ -296,5 +310,5 @@ run_checks
 [ "$fail" = 0 ] || { echo "  one or more checks FAILED"; false; }
 
 step "10 done"
-trap - ERR
+trap - ERR HUP INT TERM
 echo; echo "DONE: OpenClaw $FROM -> $(as_elara /usr/local/bin/openclaw --version | head -1). Backup: $TARBALL  Baselines: $WORK"

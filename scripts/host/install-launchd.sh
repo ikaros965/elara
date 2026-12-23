@@ -3,8 +3,8 @@
 # templates/launchd/*.plist.in (paths filled in from elara.conf). Prints what it does.
 #   install-launchd.sh            write files, then print the bootstrap commands (it does NOT load anything)
 #   install-launchd.sh --dry-run  print what would be written
-# Testing: new for this template. Only its --dry-run has been run (with a throwaway settings file); a real install
-# on a clean Mac has NOT been tested.
+# Testing: new for this template. Stub-tested only (tests/stub-test.sh launchd: I1, a throwaway home folder); a
+# real install on a clean Mac has NOT been tested.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/../.." && pwd)
 # shellcheck source=../lib/common.sh
@@ -16,7 +16,7 @@ LA="$HOME/Library/LaunchAgents"
 run(){ if [ "$DRY" = 1 ]; then echo "  [dry] $*"; else "$@"; fi; }
 
 echo "== scripts -> $ELARA_LIBEXEC"
-run mkdir -p "$ELARA_LIBEXEC/host" "$ELARA_LIBEXEC/lib" "$ELARA_STATE_DIR"
+run mkdir -p "$ELARA_LIBEXEC/host" "$ELARA_LIBEXEC/lib" "$ELARA_STATE_DIR" "$ELARA_LOG_DIR" "$LA"
 for f in elara-vm-watchdog.sh elara-deadman.sh elara-backup.sh elara-battery-guard.sh; do
   run install -m 755 "$here/$f" "$ELARA_LIBEXEC/host/$f"
 done

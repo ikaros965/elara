@@ -7,7 +7,7 @@
 #    switch and runs one brain check — always, even after a failure.
 # DRY=1: prints the mutating Mac steps, runs the guest script with DRY=1 as the admin user (no sudo, nothing changed).
 # Testing: the ORIGINAL drove one real update on the author's Mac. THIS generic version is syntax-checked and stub-tested
-# only (tests/stub-test.sh update: U1-U5, guest side stubbed).
+# only (tests/stub-test.sh update: U1-U6, guest side stubbed).
 set -uo pipefail
 # shellcheck source=../lib/common.sh
 . "$(dirname "$0")/../lib/common.sh" 2>/dev/null || . "$HOME/.local/libexec/elara/lib/common.sh"
@@ -33,7 +33,7 @@ finish(){  # runs on any exit: never leave the watchdog unloaded, the hold file 
     say "re-enable dead-man switch"
     for i in $(seq 1 60); do ssh -o ConnectTimeout=3 -o BatchMode=yes "$SH" true 2>/dev/null && break; sleep 5; done
     run launchctl bootstrap gui/$UID_ $LA/ai.elara.deadman.plist
-    "$DM" --brain-now 2>&1 | tail -1
+    bash "$DM" --brain-now 2>&1 | tail -1
   fi
 }
 trap finish EXIT

@@ -6,8 +6,11 @@
 # - Needs openclaw-install-policy next to this script.
 # - Prints no secrets. Keys move only by file copy (cp -a). Nothing is echoed from openclaw.json.
 # - The admin's ~/.openclaw and ~/.cache/ms-playwright are COPIED, not moved => instant rollback source.
-# - Any error after cutover => auto-rollback (runtime unit stopped, admin unit restarted).
-# Testing: the ORIGINAL ran once on the author's guest (Ubuntu 24.04 arm64). THIS generic version is syntax-checked only.
+# - Any error, failed check, Ctrl-C or dropped SSH session from step 3 on => one rollback: the admin's gateway runs
+#   again and everything this run created (user, home copy, sudo rules, sshd rule, policy, Chromium copy) is removed,
+#   so the script can simply be run again. After a dropped session, read /var/log/harden-runtime-user-rollback.log.
+# Testing: the ORIGINAL ran once on the author's guest (Ubuntu 24.04 arm64). THIS generic version is
+# stub-tested only (tests/guest-rollback-test.sh: R1-R6, fake commands).
 set -Eeuo pipefail
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 cd /
@@ -18,28 +21,65 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 U=$ELARA_RUNTIME_USER; L=$ELARA_ADMIN_USER; LH=$(getent passwd "$L" | cut -d: -f6); EH=/home/$U
 LUID=$(id -u "$L"); TS=$(date +%Y%m%d-%H%M)
 POL=$ELARA_POLICY_DIR; PW=$ELARA_PLAYWRIGHT_DIR; UNIT=openclaw-gateway.service; PORT=$ELARA_GATEWAY_PORT
-CHROME_REL=$(cd "$LH/.cache/ms-playwright" 2>/dev/null && ls -d chromium_headless_shell-*/chrome-headless-shell-linux-arm64/chrome-headless-shell 2>/dev/null | sort -V | tail -1)
-CUTOVER=0; CUR=preflight
+CHROME_REL=$(cd "$LH/.cache/ms-playwright" 2>/dev/null && ls -d chromium_headless_shell-*/chrome-headless-shell-linux-arm64/chrome-headless-shell 2>/dev/null | sort -V | tail -1) || CHROME_REL=""
+SUDO1=/etc/sudoers.d/admin-as-runtime; SUDO2=/etc/sudoers.d/admin-poweroff; SSHD=/etc/ssh/sshd_config.d/90-deny-runtime-user.conf
+CUTOVER=0; CREATING=0; RB_DONE=0; CUR=preflight
+SIGLOG=/var/log/harden-runtime-user-rollback.log
 
 step(){ CUR="$*"; echo; echo "== $*"; }
 as_admin(){ runuser -u $L -- env HOME=$LH XDG_RUNTIME_DIR=/run/user/$LUID "$@"; }
 as_elara(){ runuser -u $U -- env HOME=$EH XDG_RUNTIME_DIR=/run/user/"$(id -u "$U")" PATH=/usr/local/bin:/usr/bin:/bin "$@"; }
-must_fail(){ if "$@" >/dev/null 2>&1; then echo "  FAIL (allowed): $*"; exit 1; else echo "  ok (denied): $*"; fi; }
+must_fail(){ if "$@" >/dev/null 2>&1; then echo "  FAIL (allowed): $*"; return 1; else echo "  ok (denied): $*"; fi; }
 rollback(){
+  trap - ERR; trap '' HUP INT TERM; set +e
+  [ "$BASHPID" = "$$" ] || exit 1            # only the main shell rolls back
+  [ "$RB_DONE" = 0 ] || exit 1; RB_DONE=1    # and only once
   echo "!! FAILED at: $CUR"
+  [ "$CREATING" = 1 ] || { echo "!! nothing was changed"; exit 1; }
   if [ "$CUTOVER" = 1 ]; then
     echo "!! rolling back to the admin user's gateway"
-    as_elara systemctl --user disable --now $UNIT >/dev/null 2>&1 || true
-    as_admin systemctl --user enable --now $UNIT && echo "!! admin gateway running again (rollback OK)"
+    as_elara systemctl --user disable --now $UNIT >/dev/null 2>&1
   fi
+  if getent passwd "$U" >/dev/null; then       # end every process of the new user before the admin's gateway starts
+    loginctl disable-linger "$U" >/dev/null 2>&1; loginctl terminate-user "$U" >/dev/null 2>&1
+    pkill -KILL -u "$U" 2>/dev/null; sleep 2
+  fi
+  if [ "$CUTOVER" = 1 ]; then
+    if as_admin systemctl --user enable --now $UNIT; then echo "!! admin gateway running again"
+    else echo "!! admin gateway did NOT start. As $L, run: systemctl --user enable --now $UNIT"; fi
+  fi
+  # Preflight proved that none of these existed before this run, so removing them only undoes this run.
+  rm -f "$SUDO1" "$SUDO2" "$SSHD"
+  sshd -t && systemctl try-reload-or-restart ssh
+  rm -rf "${POL:?}" "${PW:?}"
+  if getent passwd "$U" >/dev/null; then userdel -r "$U" >/dev/null 2>&1; fi
+  local left="" x
+  for x in "$SUDO1" "$SUDO2" "$SSHD" "$POL" "$PW" "$EH"; do [ ! -e "$x" ] || left="$left $x"; done
+  getent passwd "$U" >/dev/null && left="$left user:$U"
+  if [ -z "$left" ]; then echo "!! rollback done: everything this run created is removed; you can run the script again"
+  else echo "!! rollback INCOMPLETE. Remove these by hand before the next run:$left"; fi
+  exit 1
+}
+# A dropped SSH session (HUP), Ctrl-C (INT) or TERM rolls back too. After a HUP the terminal is gone: log to a file.
+on_signal(){
+  trap '' HUP INT TERM
+  if [ "$1" = HUP ]; then
+    if { : >> "$SIGLOG"; } 2>/dev/null; then exec >> "$SIGLOG" 2>&1; else exec > /dev/null 2>&1; fi
+    date -u +%FT%TZ
+  fi
+  echo "!! interrupted (SIG$1)"; rollback; exit 1
 }
 trap rollback ERR
+trap 'on_signal HUP' HUP; trap 'on_signal INT' INT; trap 'on_signal TERM' TERM
 
 step "1 preflight"
-! getent passwd $U >/dev/null || { echo "user $U already exists — stop"; exit 1; }
-as_admin systemctl --user is-active --quiet $UNIT
-[ -n "$CHROME_REL" ] && test -x "$LH/.cache/ms-playwright/$CHROME_REL"
-test -f "$HERE/openclaw-install-policy"
+stop(){ echo "  $* — stop (nothing changed)"; exit 1; }
+! getent passwd $U >/dev/null || stop "user $U already exists"
+for p in "$EH" "$SUDO1" "$SUDO2" "$SSHD" "$POL" "$PW"; do [ ! -e "$p" ] || stop "$p already exists"; done
+[ -x /usr/local/bin/openclaw ] || stop "/usr/local/bin/openclaw not found (install OpenClaw system-wide, see docs/install.md)"
+as_admin systemctl --user is-active --quiet $UNIT || stop "the admin user's $UNIT is not running"
+{ [ -n "$CHROME_REL" ] && [ -x "$LH/.cache/ms-playwright/$CHROME_REL" ]; } || stop "no headless Chromium in $LH/.cache/ms-playwright (see docs/install.md, step 3)"
+[ -f "$HERE/openclaw-install-policy" ] || stop "openclaw-install-policy is not next to this script"
 echo "  ok"
 
 step "2 backup (admin-owned, 600)"
@@ -48,16 +88,17 @@ tar -czf "$B" -C "$LH" .openclaw .config/systemd/user/$UNIT
 chown $L:$L "$B"; chmod 600 "$B"; echo "  $B"
 
 step "3 create user $U (no password, nologin shell, no sudo groups)"
+CREATING=1
 useradd --create-home --home-dir $EH --shell /usr/sbin/nologin --user-group $U
 passwd -l $U >/dev/null
 chmod 750 $EH
 
 step "4 sudoers rule + sshd deny"
-echo "$L ALL=($U) NOPASSWD: ALL" > /etc/sudoers.d/admin-as-runtime
-echo "$L ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff" > /etc/sudoers.d/admin-poweroff   # watchdog clean stop
-chmod 440 /etc/sudoers.d/admin-as-runtime /etc/sudoers.d/admin-poweroff
-visudo -cf /etc/sudoers.d/admin-as-runtime; visudo -cf /etc/sudoers.d/admin-poweroff
-echo "DenyUsers $U" > /etc/ssh/sshd_config.d/90-deny-runtime-user.conf
+echo "$L ALL=($U) NOPASSWD: ALL" > "$SUDO1"
+echo "$L ALL=(root) NOPASSWD: /usr/bin/systemctl poweroff" > "$SUDO2"   # watchdog clean stop
+chmod 440 "$SUDO1" "$SUDO2"
+visudo -cf "$SUDO1"; visudo -cf "$SUDO2"
+echo "DenyUsers $U" > "$SSHD"
 sshd -t && systemctl try-reload-or-restart ssh
 
 step "5 install policy -> $POL (root-owned script; window file admin-writable, read-only to $U)"
@@ -126,7 +167,7 @@ echo "  full output: /tmp/elara-doctor-$TS.txt"
 step "12 isolation proofs"
 echo "  passwd: $(passwd -S $U | awk '{print $2}')  (L = locked, no password)"
 echo "  shell: $(getent passwd $U | cut -d: -f7)"
-if [ -e $EH/.ssh/authorized_keys ]; then echo "  FAIL: authorized_keys exists"; exit 1; fi; echo "  no authorized_keys"
+if [ -e $EH/.ssh/authorized_keys ]; then echo "  FAIL: authorized_keys exists"; false; fi; echo "  no authorized_keys"
 sshd -T -C user=$U,host=localhost,addr=127.0.0.1 | grep -i '^denyusers' | sed 's/^/  sshd: /'
 (sudo -l -U $U 2>&1 || true) | tail -1 | sed 's/^/  sudo: /'
 echo "  groups: $(id -nG $U)"
@@ -138,5 +179,5 @@ must_fail as_elara touch "$PW/$(dirname $CHROME_REL)/x"
 
 step "13 finalize"
 loginctl disable-linger $L
-trap - ERR
+trap - ERR HUP INT TERM
 echo; echo "DONE. The admin's old ~/.openclaw + ~/.cache/ms-playwright left intact (rollback). Backup: $B"

@@ -19,6 +19,8 @@ jobs:
         run: shellcheck -x -S warning scripts/host/*.sh scripts/guest/*.sh scripts/lib/common.sh || true
       - name: pipefail behaviour test
         run: bash tests/test-pipefail.sh
+      - name: guest rollback tests (fake commands in a fake root folder)
+        run: bash tests/guest-rollback-test.sh
   stub-tests:
     runs-on: macos-latest
     steps:

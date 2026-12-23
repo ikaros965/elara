@@ -2,11 +2,11 @@
 # harden-chrome-apparmor.sh — targeted AppArmor profile for OpenClaw's headless Chromium, and restore Ubuntu's
 # system-wide restriction on unprivileged user namespaces (so only Chromium gets the userns exception).
 # Run after harden-runtime-user.sh:  ssh -t <guest> 'sudo bash ~/harden-chrome-apparmor.sh'
-# - Settings: /etc/elara/elara.conf. Prints no secrets. Any error => auto-rollback (sysctl back to its old value,
+# - Settings: /etc/elara/elara.conf. Prints no secrets. Any error, Ctrl-C or dropped session => auto-rollback (sysctl back to its old value,
 #   profile unloaded and removed, gateway restarted once).
 # - Step 6 asks the agent to browse quotes.toscrape.com/js (a public scraping sandbox) as an end-to-end proof.
 # Testing: the ORIGINAL ran once on the author's guest (Ubuntu 24.04 arm64) and held across a cold boot. THIS generic
-# version is syntax-checked only.
+# version is syntax-checked; only its rollback is stub-tested (tests/guest-rollback-test.sh: A1-A3).
 set -Eeuo pipefail
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 cd /
@@ -19,6 +19,7 @@ PROF=/etc/apparmor.d/openclaw-chrome-headless-shell; PNAME=openclaw-chrome-headl
 SYS=/etc/sysctl.d/99-chromium-userns.conf; BK=$ELARA_GUEST_BACKUPS/99-chromium-userns.conf.bak-apparmor; OLD_VAL=1
 KEY=kernel.apparmor_restrict_unprivileged_userns
 CHANGED=0; CUR=preflight
+SIGLOG=/var/log/harden-chrome-apparmor-rollback.log
 
 step(){ CUR="$*"; echo; echo "== $*"; }
 as_elara(){ runuser -u $U -- env HOME=$EH XDG_RUNTIME_DIR=/run/user/$EUID_ PATH=/usr/local/bin:/usr/bin:/bin "$@"; }
@@ -29,7 +30,7 @@ restart_gw(){
   for i in $(seq 36); do tg && return 0; sleep 5; done; return 1
 }
 rollback(){
-  trap - ERR; set +e
+  trap - ERR; trap '' HUP INT TERM; set +e
   # Only the main script may roll back: a failure inside a subshell / command substitution just ends that subshell.
   [ "$BASHPID" = "$$" ] || exit 1
   # Run at most once, even if several failures race (atomic lock).
@@ -52,7 +53,17 @@ rollback(){
   rmdir /run/elara-apparmor-rollback.lock
   exit 1
 }
+# A dropped SSH session (HUP), Ctrl-C (INT) or TERM rolls back too. After a HUP the terminal is gone: log to a file.
+on_signal(){
+  trap '' HUP INT TERM
+  if [ "$1" = HUP ]; then
+    if { : >> "$SIGLOG"; } 2>/dev/null; then exec >> "$SIGLOG" 2>&1; else exec > /dev/null 2>&1; fi
+    date -u +%FT%TZ
+  fi
+  echo "!! interrupted (SIG$1)"; rollback; exit 1
+}
 trap rollback ERR
+trap 'on_signal HUP' HUP; trap 'on_signal INT' INT; trap 'on_signal TERM' TERM
 
 step "1 preflight"
 rmdir /run/elara-apparmor-rollback.lock 2>/dev/null || true   # a stale lock would silently block a rollback
@@ -111,7 +122,7 @@ as_elara rm -rf "$D"
 echo "$out" | grep -c JS-OK-2 >/dev/null && echo "  ok: Chrome (no --no-sandbox) starts + runs JS as elara" || { echo "  FAIL: Chrome did not start sandboxed"; false; }
 
 echo "  agent browse turn (quotes.toscrape.com/js):"
-r=$(as_elara sh -c "cd $EH && timeout 400 openclaw agent --agent main --session-key agent:main:test-apparmor --thinking off --timeout 360 --json -m 'Use the browser tool: open https://quotes.toscrape.com/js/ and tell me the author of the first quote. Reply in one line: BROWSER OK <author>.' 2>&1" || true)
+r=$(as_elara sh -c "cd $EH && timeout --foreground 400 openclaw agent --agent main --session-key agent:main:test-apparmor --thinking off --timeout 360 --json -m 'Use the browser tool: open https://quotes.toscrape.com/js/ and tell me the author of the first quote. Reply in one line: BROWSER OK <author>.' 2>&1" || true)
 echo "$r" | grep -c "Einstein" >/dev/null && echo "  ok: agent browse returned Albert Einstein" || { echo "  FAIL: agent browse"; false; }
 
 echo "  live processes (own probe Chrome as elara, page stays open, no --no-sandbox):"
@@ -146,5 +157,5 @@ echo "$rcheck" | grep -c "Seccomp=2 NoNewPrivs=1 own-userns=yes own-pidns=yes ow
 case "$rlabel" in "$PNAME"*) ;; *) echo "  FAIL: renderer label is not $PNAME"; false;; esac
 
 step "7 finalize"
-trap - ERR
+trap - ERR HUP INT TERM
 echo; echo "DONE. Profile $PROF loaded, $KEY=1 persisted in $SYS. Backup: $BK"

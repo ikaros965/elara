@@ -5,7 +5,7 @@
 # notifiers (osascript, security, curl) are stubs that only write to log files in the temp folder.
 # The VM name is fake and no real host is contacted.
 #   bash tests/stub-test.sh            all suites
-#   bash tests/stub-test.sh watchdog   one suite: watchdog deadman backup battery update keyset
+#   bash tests/stub-test.sh watchdog   one suite: watchdog deadman backup battery update launchd keyset docs
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/elara-stub.XXXXXX"); [ -n "${KEEP_TMP:-}" ] || trap 'rm -rf "$T"' EXIT
@@ -69,8 +69,8 @@ echo "ssh $cmd" >> "$STUBLOG"
 case "$cmd" in
   *"systemctl poweroff"*) [ "${FAKE_POWEROFF:-ok}" = ok ] && { rm -f "$WD_FAKE_VZ"; echo POWEROFF-OK; exit 0; }; echo "sudo: a password is required" >&2; exit 1;;
   *"is-active openclaw-gateway"*) echo "${FAKE_GW:-active}";;
-  *"channels status"*) echo "- Telegram default: enabled, configured, ${FAKE_TG:-running, connected}, transport:${FAKE_TG_AGE:-1m} ago";;
-  *"cron list"*) echo "id1 heartbeat cron 0 */6 * * * in 2h ${FAKE_HB_AGO:-30m} ago ok";;
+  *"channels status"*) echo "- Telegram default: enabled, configured, ${FAKE_TG:-running, connected}, transport:${FAKE_TG_AGE:-just now}, mode:polling";;
+  *"cron list"*) [ "${FAKE_HB_ROW:-}" = none ] || echo "${FAKE_HB_ROW:-id1 heartbeat cron 0 */6 * * * in 2h ${FAKE_HB_AGO:-30m ago} ok}";;
   *"/proc/uptime"*) echo 99999;;
   *"/dev/tcp"*) echo "${FAKE_TCP:-CLOSED}";;
   *"bash -s -- "*) cat >/dev/null; case "${FAKE_BRAIN:-ok}" in ok) echo "ok;googleai/gemini;0;1200;";; fb) echo "ok;zai/glm;1;3000;";; *) echo "fail;?;0;;status=error";; esac;;
@@ -132,9 +132,11 @@ mk fake-security <<'EOF'
 #!/bin/bash
 echo "stub-token-value"
 EOF
+# Strict like the real curl -K parser: every line must be  key = "value"  with \ and " escaped, else exit 26, nothing sent.
 mk fake-curl <<'EOF'
 #!/bin/bash
-grep -o 'text=.*' | sed 's/^text=/TG: /; s/"$//' >> "$NOTIFYLOG"
+cfg=$(cat); if grep -qvE '^[a-z-]+ = "([^"\\]|\\.)*"$' <<< "$cfg"; then echo "curl: config rejected (26)" >> "$STUBLOG"; exit 26; fi
+grep -o 'text=.*' <<< "$cfg" | sed 's/^text=/TG: /; s/"$//' >> "$NOTIFYLOG"
 EOF
 mk fake-socketfilterfw <<'EOF'
 #!/bin/bash
@@ -144,6 +146,8 @@ mk fake-dm <<'EOF'
 #!/bin/bash
 echo "DM $*" >> "$NOTIFYLOG"
 EOF
+# The same without the executable bit: a fresh clone may have the host scripts as 644.
+cp "$B/fake-dm" "$B/fake-dm-644"; chmod 644 "$B/fake-dm-644"
 export PATH="$B:$PATH" STUBLOG=$T/stub.log NOTIFYLOG=$T/notify.log FAKE_RH=$T/rh FAKE_GUESTHOME=$T/guesthome
 export DM_OSASCRIPT=$B/fake-osascript DM_SECURITY=$B/fake-security DM_CURL=$B/fake-curl FW_BIN=$B/fake-socketfilterfw
 reset_logs(){ : > "$STUBLOG"; : > "$NOTIFYLOG"; }
@@ -201,8 +205,30 @@ reset_logs; bash "$D" > /dev/null 2>&1
 check "D2 back to healthy -> one recovered notice" has "$NOTIFYLOG" "Elara recovered \[gateway_down\]"
 reset_logs; FAKE_TG="stopped" bash "$D" > /dev/null 2>&1
 check "D3 Telegram not connected -> alert" has "$NOTIFYLOG" "telegram_stale"
-reset_logs; FAKE_HB_AGO=9h bash "$D" > /dev/null 2>&1
+for st in "running, disconnected" "running, not connected"; do   # both contain the word "connected"
+  rm -f "$T/state/alert_telegram_stale"; reset_logs; FAKE_TG=$st bash "$D" > /dev/null 2>&1
+  check "D3 Telegram '$st' -> alert" has "$NOTIFYLOG" "ALERT \[telegram_stale\]"
+  reset_logs; FAKE_TG=$st bash "$D" > /dev/null 2>&1
+  check "D3 still '$st' -> no false 'recovered'" bash -c "! grep -q recovered '$NOTIFYLOG'"
+done
+reset_logs; bash "$D" > /dev/null 2>&1
+check "D3 connected again -> recovered" has "$NOTIFYLOG" "recovered \[telegram_stale\]"
+for a in "45m ago" "23h ago" "1d ago" "Dec 3"; do
+  rm -f "$T/state/alert_telegram_stale"; reset_logs; FAKE_TG_AGE=$a bash "$D" > /dev/null 2>&1
+  check "D3 connected but transport age '$a' -> alert" has "$NOTIFYLOG" "ALERT \[telegram_stale\]"
+done
+rm -f "$T/state/alert_telegram_stale"
+for a in "just now" "5m ago"; do reset_logs; FAKE_TG_AGE=$a bash "$D" > /dev/null 2>&1
+  check "D3 transport age '$a' -> no alert" bash -c "! grep -q ALERT '$NOTIFYLOG'"; done
+reset_logs; FAKE_HB_AGO='9h ago' bash "$D" > /dev/null 2>&1
 check "D4 heartbeat 9 h old -> missed-jobs alert" has "$NOTIFYLOG" "heartbeat_overdue"
+reset_logs; HB_RETRY_SEC=0 FAKE_HB_ROW=none bash "$D" > /dev/null 2>&1
+check "D4 heartbeat job gone from the list -> its own alert" has "$NOTIFYLOG" "ALERT \[heartbeat_unknown\]"
+check "D4 ... and the overdue alert is NOT reported as recovered" bash -c "! grep -q 'recovered \[heartbeat_overdue\]' '$NOTIFYLOG'"
+rm -f "$T/state/alert_heartbeat_unknown"; reset_logs; HB_RETRY_SEC=0 FAKE_HB_AGO="-" bash "$D" > /dev/null 2>&1
+check "D4 heartbeat never ran -> alert" has "$NOTIFYLOG" "ALERT \[heartbeat_unknown\]"
+reset_logs; FAKE_HB_AGO="just now" bash "$D" > /dev/null 2>&1
+check "D4 heartbeat ran just now -> both recovered" bash -c "grep -q 'recovered \[heartbeat_unknown\]' '$NOTIFYLOG' && grep -q 'recovered \[heartbeat_overdue\]' '$NOTIFYLOG'"
 reset_logs; rm -f "$T/state/brain_last"; FAKE_BRAIN=fb bash "$D" --brain-now > /dev/null 2>&1
 check "D5 fallback answered -> brain_fallback warning" has "$NOTIFYLOG" "brain_fallback"
 reset_logs; FAKE_BRAIN=fail bash "$D" --brain-now > /dev/null 2>&1
@@ -222,6 +248,9 @@ check "D9 key expiring in 5 days -> reminder" has "$NOTIFYLOG" "expires on"
 sed -i '' 's/^KEY_EXPIRY=.*/KEY_EXPIRY=""/' "$ELARA_CONF"
 reset_logs; bash "$D" --notify "hello stub" > /dev/null 2>&1
 check "D10 --notify -> both paths" bash -c "grep -q 'MAC: Elara hello stub' '$NOTIFYLOG' && grep -q 'TG: hello stub' '$NOTIFYLOG'"
+reset_logs; bash "$D" --notify 'bad: a.sqlite
+b.sqlite "quoted" back\slash' > /dev/null 2>&1
+check "D10 text with a line break, quotes and a backslash still reaches Telegram" has "$NOTIFYLOG" 'TG: bad: a.sqlite b.sqlite'
 fi
 
 # ======================================================================================================
@@ -229,6 +258,9 @@ if want backup; then echo "== backup + restore"
 K=$REPO/scripts/host/elara-backup.sh; export BK_DM=$B/fake-dm
 rm -rf "$T/rh/.openclaw"; mkdir -p "$T/rh/.openclaw/workspace" "$T/rh/.openclaw/browser" "$T/rh/.openclaw/tmp" "$T/rh/.openclaw/agents"
 echo '{"stub":true}' > "$T/rh/.openclaw/openclaw.json"; echo "# rules" > "$T/rh/.openclaw/workspace/AGENTS.md"
+mkdir -p "$T/rh/.openclaw/plugins/cache" "$T/rh/.openclaw/cache" "$T/rh/.openclaw/workspace/memory" "$T/rh/.openclaw/workspace/cache"
+echo trip > "$T/rh/.openclaw/workspace/memory/geocache-trips.md"; echo n > "$T/rh/.openclaw/workspace/cache/note with space.md"; echo junk > "$T/rh/.openclaw/cache/junk"
+echo keep > "$T/rh/.openclaw/agents/cache-settings.json"; python3 -c 'import sqlite3,sys;d=sqlite3.connect(sys.argv[1]);d.execute("create table t(x)");d.commit()' "$T/rh/.openclaw/plugins/cache/index.sqlite"
 echo big > "$T/rh/.openclaw/browser/cache.bin"; echo lock > "$T/rh/.openclaw/tmp/x.lock"
 python3 -c 'import sqlite3,sys;d=sqlite3.connect(sys.argv[1]);d.execute("create table t(x)");d.execute("insert into t values (42)");d.commit()' "$T/rh/.openclaw/agents/a.sqlite"
 reset_logs; rm -f "$T/backups"/*; bash "$K" > "$T/bk.log" 2>&1; rc=$?
@@ -238,6 +270,8 @@ check "B1 file is OpenSSL-encrypted (Salted__ header)" bash -c "head -c 8 '$f' |
 check "B1 key file created with mode 600" bash -c "[ \"\$(stat -f %Lp '$T/backup.key')\" = 600 ]"
 mkdir -p "$T/x"; openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass fd:3 3<"$T/backup.key" -in "$f" | tar -xzf - -C "$T/x"
 check "B1 browser/ and tmp/ excluded, data included" bash -c "[ ! -e '$T/x/browser' ] && [ ! -e '$T/x/tmp' ] && [ -s '$T/x/openclaw.json' ]"
+check "B1 a SQLite file in a cache folder doesn't break the backup; cache folders left out" bash -c "[ ! -e '$T/x/plugins/cache' ] && [ ! -e '$T/x/cache' ] && [ -d '$T/x/plugins' ]"
+check "B1 notes and files that only have 'cache' in their name are kept" bash -c "[ -s '$T/x/workspace/memory/geocache-trips.md' ] && [ -s '$T/x/workspace/cache/note with space.md' ] && [ -s '$T/x/agents/cache-settings.json' ]"
 check "B1 SQLite snapshot readable (value 42)" bash -c "[ \"\$(python3 -c 'import sqlite3,sys;print(sqlite3.connect(sys.argv[1]).execute(\"select x from t\").fetchone()[0])' '$T/x/agents/a.sqlite')\" = 42 ]"
 reset_logs; bash "$K" --test > "$T/bk.log" 2>&1; rc=$?
 check "B2 restore test OK" bash -c "[ $rc = 0 ] && grep -q 'restore test OK' '$T/bk.log'"
@@ -246,6 +280,8 @@ reset_logs; bash "$K" --test > "$T/bk.log" 2>&1; rc=$?; cp "$T/sha.bak" "$f.sha2
 check "B3 bad checksum -> restore test fails and notifies" bash -c "[ $rc = 1 ] && grep -q 'checksum mismatch' '$NOTIFYLOG'"
 reset_logs; FAKE_SSH_FAIL=1 bash "$K" > "$T/bk.log" 2>&1; rc=$?
 check "B4 guest unreachable -> rc 1, notifies, no partial file left" bash -c "[ $rc = 1 ] && grep -q 'backup FAILED' '$NOTIFYLOG' && ! ls '$T/backups'/*.part >/dev/null 2>&1"
+reset_logs; FAKE_SSH_FAIL=1 BK_DM=$B/fake-dm-644 bash "$K" > /dev/null 2>&1
+check "B4 notifies even if the dead man's switch is not executable" has "$NOTIFYLOG" "backup FAILED"
 for d in 202601010101 202601020101; do n="$T/backups/elara-${d:0:8}-${d:8:4}.tar.gz.enc"; cp "$f" "$n"; touch -t "$d" "$n"; echo x > "$n.sha256"; done
 sleep 61; bash "$K" > /dev/null 2>&1
 check "B5 keeps only ELARA_BACKUP_KEEP=2 copies" bash -c "[ \$(ls '$T/backups'/elara-*.enc | wc -l) -eq 2 ] && [ ! -e '$T/backups/elara-20260101-0101.tar.gz.enc' ]"
@@ -271,6 +307,8 @@ echo x > "$T/hold.battery"; reset_logs; FAKE_SRC="Battery Power" FAKE_PCT=30 bas
 check "G6 battery at 30% (charged while off) -> resumed" [ ! -e "$T/hold.battery" ]
 echo x > "$T/hold"; reset_logs; FAKE_SRC="Battery Power" FAKE_PCT=9 bash "$G" > /dev/null
 check "G7 never touches the maintenance hold file" [ -e "$T/hold" ]
+rm -f "$T/hold" "$T/hold.battery"; reset_logs; FAKE_SRC="Battery Power" FAKE_PCT=9 BG_DM=$B/fake-dm-644 bash "$G" > /dev/null 2>&1
+check "G8 notifies even if the dead man's switch is not executable" has "$NOTIFYLOG" "paused: low battery"
 rm -f "$T/hold" "$T/hold.battery"; unset BG_DM
 fi
 
@@ -292,7 +330,18 @@ check "U4 md5 mismatch -> abort rc 1" bash -c "[ $rc = 1 ] && grep -q 'md5 MISMA
 check "U4 dead man re-enabled even after the abort" has "$STUBLOG" "launchctl bootstrap gui/.*/ai.elara.deadman.plist"
 reset_logs; echo 2026.12.17 | FAKE_GUEST_RC=1 bash "$U" 2026.12.17 > "$T/up.log" 2>&1; rc=$?
 check "U5 guest script fails -> rc 1 reported, dead man re-enabled" bash -c "[ $rc = 1 ] && grep -q 'exit code: 1' '$T/up.log' && grep -q 'launchctl bootstrap gui/.*/ai.elara.deadman.plist' '$STUBLOG'"
+reset_logs; echo 2026.12.17 | DRY=1 UPD_DM=$B/fake-dm-644 bash "$U" 2026.12.17 > "$T/up.log" 2>&1
+check "U6 brain check runs even if the dead man's switch is not executable" has "$NOTIFYLOG" "DM --brain-now"
+check "U6 host scripts are committed as executable" bash -c "cd '$REPO' && [ -z \"\$(find scripts/host -name '*.sh' ! -perm -100)\" ]"
 unset UPD_DM
+fi
+
+# ======================================================================================================
+if want launchd; then echo "== launchd installer (nothing is loaded)"
+mkdir -p "$T/newhome"; sed -e "s#^ELARA_LOG_DIR=.*#ELARA_LOG_DIR=\"$T/newhome/Library/Logs\"#" "$ELARA_CONF" > "$T/new.conf"
+reset_logs; HOME=$T/newhome ELARA_CONF=$T/new.conf bash "$REPO/scripts/host/install-launchd.sh" > "$T/li.log" 2>&1; rc=$?
+check "I1 new account without ~/Library/LaunchAgents -> rc 0, 5 agents written" bash -c "[ $rc = 0 ] && [ \$(ls '$T/newhome/Library/LaunchAgents' | wc -l) -eq 5 ]"
+check "I1 log folder created, load commands shown, nothing loaded" bash -c "[ -d '$T/newhome/Library/Logs' ] && grep -q 'launchctl bootstrap' '$T/li.log' && ! grep -q launchctl '$STUBLOG'"
 fi
 
 # ======================================================================================================
@@ -323,7 +372,52 @@ printf '' | bash "$S" nvidia > "$T/ks.log" 2>&1; rc=$?
 check "K7 empty input -> rc 1, nothing changed" bash -c "[ $rc = 1 ] && grep -q 'nothing changed' '$T/ks.log'"
 printf 'fake-tv-FAIL-000003' | ES_FAKE_HTTP=200 ES_FAKE_ACTIVATE=fail bash "$S" tavily > "$T/ks.log" 2>&1; rc=$?
 check "K8 fails after loading -> old key restored" bash -c "[ $rc = 1 ] && [ \"\$(python3 -c 'import json;print(json.load(open(\"$SF\"))[\"tavily\"][\"apiKey\"])')\" = fake-tv-NEW-0000002 ]"
-unset ES_SECRETS ES_RB ES_FAKE_ACTIVATE ES_RETRY_WAIT
+mk openclaw <<'EOF'
+#!/bin/bash
+echo "openclaw $*" >> "$STUBLOG"; n=$(cat "$T_OC" 2>/dev/null || echo 0); echo $((n+1)) > "$T_OC"
+[ "$n" -lt "${FAKE_OC_HANGS:-1}" ] && exec sleep 30
+exit 0
+EOF
+export T_OC=$T/oc.count; rm -f "$T_OC"
+printf 'fake-gq-HANG-000004' | env -u ES_FAKE_ACTIVATE ES_RUN_TIMEOUT=4 ES_FAKE_HTTP=200 bash "$S" groq > "$T/ks.log" 2>&1; rc=$?
+check "K9 reload hangs -> no crash, old key back in the file and reloaded, rc 1" bash -c "[ $rc = 1 ] && ! grep -q Traceback '$T/ks.log' && grep -q 'old value restored and reloaded' '$T/ks.log' && grep -q fake-gq-OLD-0000001 '$SF'"
+rm -f "$T_OC"; printf 'fake-gq-HANG-000005' | env -u ES_FAKE_ACTIVATE FAKE_OC_HANGS=9 ES_RUN_TIMEOUT=4 ES_FAKE_HTTP=200 bash "$S" groq > "$T/ks.log" 2>&1; rc=$?
+check "K9 reload hangs twice -> old key in the file, says the gateway did not reload it" bash -c "[ $rc = 1 ] && grep -q 'did not reload it' '$T/ks.log' && grep -q fake-gq-OLD-0000001 '$SF'"
+unset T_OC ES_SECRETS ES_RB ES_FAKE_ACTIVATE ES_RETRY_WAIT
+fi
+
+# ======================================================================================================
+if want docs; then echo "== docs (the commands a new user pastes into a fresh Terminal)"
+python3 - "$REPO" "$T" <<'PY'
+import re,sys
+repo,t=sys.argv[1:]; bad=[]
+for d in ("install","operations"):
+    blocks=re.findall(r"^```sh\n(.*?)^```",open(f"{repo}/docs/{d}.md").read(),re.M|re.S)
+    for i,b in enumerate(blocks):
+        for l in b.splitlines():
+            if re.search(r"(^|\s)#",l): bad.append(f"{d}.md block {i+1}: comment (zsh rejects it): {l}")
+        open(f"{t}/doc.{d}.{i:02}.sh","w").write(re.sub(r"<([a-z ]+)>",lambda m:m[1].replace(" ","-"),b))
+open(f"{t}/doc.bad","w").write("\n".join(bad))
+s=open(f"{repo}/docs/operations.md").read()
+def sec(h): return "\n".join(re.findall(r"^```sh\n(.*?)^```",s[s.index(h):].split("\n## ")[0] if h!="### Restore" else s[s.index(h):s.index("## Troubleshooting")],re.M|re.S))
+start=re.search(r"^```sh\n(.*?)^```",s,re.M|re.S)[1]
+open(f"{t}/doc-maint.sh","w").write(start+sec("## Maintenance").split('rm "$ELARA_HOLD"')[0])
+open(f"{t}/doc-restore.sh","w").write(start+sec("### Restore"))
+PY
+check "O1 no comments in pasted command blocks" [ ! -s "$T/doc.bad" ]
+check "O1 every block is valid zsh" bash -c "for f in '$T'/doc.*.sh; do zsh -n \"\$f\" || exit 1; done"
+DH=$T/dochome; mkdir -p "$DH/.config/elara"; cp "$ELARA_CONF" "$DH/.config/elara/elara.conf"; rm -f "$T/hold"; reset_logs
+HOME=$DH zsh -f "$T/doc-maint.sh" > /dev/null 2>&1
+check "O2 maintenance block creates the hold file before it stops the VM" bash -c "[ -e '$T/hold' ] && grep -q 'kill TERM' '$STUBLOG'"; rm -f "$T/hold"
+# restore block: real openssl + tar, the guest is a local folder
+DB=$T/docbin; mkdir -p "$DB" "$T/dg/.openclaw" "$T/src/workspace"; echo old > "$T/dg/.openclaw/openclaw.json"; echo new > "$T/src/openclaw.json"; echo r > "$T/src/workspace/AGENTS.md"
+printf '#!/bin/bash\necho "ssh $*" >> "$STUBLOG"\n[ "$1" = -t ] && exit 0\nshift; exec bash -c "$*"\n' > "$DB/ssh"
+printf '#!/bin/bash\nshift 4; export HOME=%s; exec "$@"\n' "$T/dg" > "$DB/sudo"
+printf '#!/bin/bash\necho "systemctl $*" >> "$STUBLOG"\n' > "$DB/systemctl"; printf '#!/bin/bash\n' > "$DB/sleep"; chmod +x "$DB"/*
+echo stubkey > "$T/backup.key"; rm -f "$T/backups"/*; tar -czf - -C "$T/src" . | openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 -pass fd:3 3<"$T/backup.key" -out "$T/backups/elara-20260101-0101.tar.gz.enc"
+reset_logs; HOME=$DH PATH=$DB:$PATH zsh -f "$T/doc-restore.sh" > "$T/dr.log" 2>&1
+check "O3 restore block: backup in place, old data kept" bash -c "grep -qx new '$T/dg/.openclaw/openclaw.json' && grep -qx old '$T/dg/.openclaw.before-restore/openclaw.json'"
+check "O3 restore block ends with a re-lock after the gateway start" bash -c "grep -n -E 'systemctl --user start|--relock' '$STUBLOG' | tail -1 | grep -q -- --relock"
 fi
 
 echo; echo "stub tests: $PASS passed, $FAIL failed"

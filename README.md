@@ -41,21 +41,23 @@ More in [docs/architecture.md](docs/architecture.md).
 **Read this carefully.** The scripts here are generic rewrites of scripts that ran on the author's Mac and its VM.
 The **originals** ran on that one machine, from mid-December 2026. **These generic versions have not run on a real
 machine yet:** they are syntax-checked, checked with ShellCheck, and some are tested against fake commands and fake
-data (`tests/stub-test.sh`, 64 checks, macOS).
+data (`tests/stub-test.sh`, macOS; `tests/guest-rollback-test.sh`, the guest scripts' rollback, needs bash 5 and GNU
+tools).
 
 | Part | Original (author's machine) | This generic version |
 |---|---|---|
 | Watchdog: keeps the VM up, clean stop, recovers a powered-off guest | ran since mid-Dec 2026 | stub-tested (W1–W5) |
 | Dead man's switch: VM, gateway, Telegram, missed jobs, brain check, firewall/VNC | ran since mid-Dec 2026 | stub-tested (D1–D10) |
 | Daily encrypted backup + restore test | ran daily | stub-tested (B1–B6) |
-| Battery guard (MacBooks) | tested once with a simulated low battery | stub-tested (G1–G7) |
-| Update driver (Mac side) | drove one real update (2026.12.14 → .16) | stub-tested (U1–U5), guest side stubbed |
-| Hidden-input key rotation | ran on the guest | stub-tested (K1–K8) |
-| Guest update script with rollback | one real update, many re-checks | syntax-checked only |
+| Battery guard (MacBooks) | tested once with a simulated low battery | stub-tested (G1–G8) |
+| Update driver (Mac side) | drove one real update (2026.12.14 → .16) | stub-tested (U1–U6), guest side stubbed |
+| Hidden-input key rotation | ran on the guest | stub-tested (K1–K9) |
+| Guest update script with rollback | one real update, many re-checks | rollback stub-tested (P1–P5); its final checks are not |
 | pf rule closing the VM console port | ran once | syntax-checked only |
-| Hardening scripts (runtime user, workspace lock, AppArmor, zram, fsck) | each ran once | syntax-checked only |
-| launchd installer | new | `--dry-run` only |
-| Install guide from zero | — | **not tested** |
+| Hardening: runtime user, workspace lock, fsck | each ran once | stub-tested (R1–R6, L1–L9, F1–F6) |
+| Hardening: AppArmor, zram | each ran once | rollback stub-tested (A1–A3, Z1–Z3) |
+| launchd installer | new | stub-tested (I1) |
+| Install guide from zero | — | **not tested**; command blocks syntax-checked, maintenance and restore blocks stub-tested (O1–O3) |
 
 Every script header says the same for that script.
 

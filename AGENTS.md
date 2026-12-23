@@ -28,6 +28,7 @@ for f in scripts/**/*.sh; do bash -n "$f"; done
 python3 -m py_compile scripts/guest/elara-secrets.py
 bash tests/test-pipefail.sh
 bash tests/stub-test.sh            # macOS; fake commands only, touches nothing outside a temp folder
+bash tests/guest-rollback-test.sh  # Linux (bash 5 + GNU tools); fake commands in a fake root folder
 gitleaks dir . --config .gitleaks.toml
 ```
 
