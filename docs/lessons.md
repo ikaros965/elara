@@ -52,9 +52,11 @@ Each one cost at least an hour to find. Versions matter: OpenClaw 2026.12.14–1
     signal 8 s too late). Make the guest boot unattended after a dirty stop instead.
 20. **Fewer scheduled jobs.** Free quotas run out fast. Cutting from ~225 to ~42 model calls a day made the
     fallbacks usable when they were needed.
+21. **Check who owns `/usr/local`.** The official Node.js archive stores uid 1001. Unpacked as root before the runtime
+    user existed, it later "belonged" to that user (also uid 1001), who could have replaced programs that root runs.
 
 ## Voice tags
-21. **A model can break voice replies with a malformed tag.** With TTS directives enabled, a model wrote
+22. **A model can break voice replies with a malformed tag.** With TTS directives enabled, a model wrote
     `[[tts:voice-name]]reply[[/tts:voice-name]]`. A tag body without `=` is treated as "speak this text", so only the
     voice name was spoken (too short, skipped silently) and shown. Fix: `tts.modelOverrides.enabled=false` (the
     prompt stops advertising tags) and one plain line in the rules: "write voice replies as plain text".

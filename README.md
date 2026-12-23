@@ -52,9 +52,9 @@ tools).
 | Battery guard (MacBooks) | tested once with a simulated low battery | stub-tested (G1–G8) |
 | Update driver (Mac side) | drove one real update (2026.12.14 → .16) | stub-tested (U1–U6), guest side stubbed |
 | Hidden-input key rotation | ran on the guest | stub-tested (K1–K9) |
-| Guest update script with rollback | one real update, many re-checks | rollback stub-tested (P1–P5); its final checks are not |
+| Guest update script with rollback | one real update, many re-checks | rollback and owner check stub-tested (P1–P6); its final checks are not |
 | pf rule closing the VM console port | ran once | stub-tested (V0–V5) |
-| Hardening: runtime user, workspace lock, fsck | each ran once | stub-tested (R1–R6, L1–L11, F1–F6) |
+| Hardening: runtime user, workspace lock, fsck | each ran once | stub-tested (R1–R8, L1–L11, F1–F6) |
 | Hardening: AppArmor, zram | each ran once | rollback stub-tested (A1–A3, Z1–Z3) |
 | launchd installer | new | stub-tested (I1) |
 | Install guide from zero | — | **not tested**; command blocks syntax-checked, maintenance and restore blocks stub-tested (O1–O3) |

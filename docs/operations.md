@@ -50,6 +50,18 @@ installs, runs checks and rolls back on any failure, on Ctrl-C and on a dropped 
 connection, wait a few minutes, then read `/var/log/elara-update-rollback.log` in the guest. `--clone` after the
 version also makes a full VM clone first. `DRY=1` in front changes nothing.
 
+### System files the assistant can change
+The update runs `node` and `npm` as root, so it refuses to start while the runtime user owns or can write to anything in
+`/usr`, `/opt`, `/etc`, `/boot` or `/srv`. The usual cause: Node.js was unpacked from its official archive, whose files
+are stored as uid 1001, and the runtime user got that uid. **First compare the files with the official release** (the
+assistant could have changed them; don't run them as root). Then, in the guest:
+```sh
+. /etc/elara/elara.conf
+sudo /usr/bin/chown -hR --from="$ELARA_RUNTIME_USER" root:root /usr/local
+sudo /usr/bin/chown -hR --from=":$ELARA_RUNTIME_USER" root:root /usr/local
+```
+Anything the update still lists needs a look by hand.
+
 ## VM console on Lume 0.6.0 and later
 **Not tested by us** (this setup runs lume 0.3.14). From 0.6.0, `lume run --vnc disabled` starts the VM with no VNC
 server at all. On those versions that is the better option: no open port is safer than a port closed by a firewall.

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # elara-update-guest.sh <target-version> — OpenClaw core (+ pinned plugins) update inside the guest.
 # Started ONLY by scripts/host/elara-update.sh on the Mac (which pauses the dead man's switch), via:
-#   ssh -t <guest> 'sudo bash ~/elara-update-guest.sh <version>'
+#   ssh -t <guest> 'sudo /usr/bin/bash ~/elara-update-guest.sh <version>'
 # Never scheduled. Prints no secrets. DRY=1 => mutating steps are printed, not run (read-only checks run for real).
 # Settings: /etc/elara/elara.conf (ELARA_RUNTIME_USER, ELARA_POLICY_DIR, ELARA_PLAYWRIGHT_DIR, ELARA_GUEST_BACKUPS,
 # ELARA_UPDATE_PLUGINS). Optional expectations: EXPECT_CRON_JOBS, EXPECT_SKILLS (checks are skipped when unset).
 # Testing: the ORIGINAL ran one real update on the author's guest (Ubuntu 24.04 arm64, OpenClaw 2026.12.14 -> .16) and
-# many read-only re-checks. THIS generic version is stub-tested only (tests/guest-rollback-test.sh: P1-P5: failed check,
-# dropped session, Ctrl-C, rerun; the step-9 checks themselves are not covered).
+# many read-only re-checks. THIS generic version is stub-tested only (tests/guest-rollback-test.sh: P1-P6: failed check,
+# dropped session, Ctrl-C, rerun, unsafe owners; the step-9 checks themselves are not covered).
 #
 # Steps: preflight+baselines -> verify package (registry signatures, provenance, integrity) -> review (changelog,
 # update dry-run) + typed "yes" -> stop gateway -> backup -> npm install -g --ignore-scripts + ONLY openclaw's own
@@ -17,6 +17,7 @@
 # /var/log/elara-update-rollback.log.
 set -Eeu   # no pipefail: early-exiting readers (head, grep -q) must not turn passing checks into failures
 cd /
+FULLPATH=$PATH; PATH=/usr/sbin:/usr/bin:/bin   # run nothing from /usr/local until the owner check below has passed
 TO="${1:-}"; [[ "$TO" =~ ^20[0-9]{2}\.[0-9]{1,2}\.[0-9]{1,2}$ ]] || { echo "usage: $0 <version like 2026.12.16>"; exit 2; }
 DRY="${DRY:-0}"
 CHECK_ONLY="${CHECK_ONLY:-0}"; BASE="${BASE:-}"   # CHECK_ONLY=1 BASE=<update work dir>: re-run step-9 checks read-only
@@ -24,7 +25,19 @@ CHECK_ONLY="${CHECK_ONLY:-0}"; BASE="${BASE:-}"   # CHECK_ONLY=1 BASE=<update wo
 SNAPSHOT_ONLY="${SNAPSHOT_ONLY:-0}"; [ "$SNAPSHOT_ONLY" = 1 ] && DRY=1   # SNAPSHOT_ONLY=1: fresh *.before.json baselines, then exit
 # shellcheck disable=SC1090,SC1091
 . "${ELARA_CONF:-/etc/elara/elara.conf}" || { echo "missing ${ELARA_CONF:-/etc/elara/elara.conf}"; exit 2; }
-U=$ELARA_RUNTIME_USER; EH=$(getent passwd "$U" | cut -d: -f6); OC=$EH/.openclaw; UNIT=openclaw-gateway.service
+# Everything $U owns or can write to in system folders (checked as $U: groups and ACLs count), then CHECKED.
+sys_writable(){ runuser -u "$U" -- env PATH=/usr/sbin:/usr/bin:/bin sh -c 'find /usr /usr/local /opt /etc /boot /srv -xdev ! -type l \( -user "$1" -o -writable \) -print 2>/dev/null; echo CHECKED' _ "$U" | sort -u; }
+U=$ELARA_RUNTIME_USER
+if [ "$(id -u)" = 0 ]; then   # this script runs node and npm as root: refuse if the assistant could have replaced them
+  w=$(sys_writable)
+  if [ "$w" != CHECKED ]; then
+    echo "REFUSED, nothing changed: $U can change $(grep -vxc CHECKED <<< "$w" || true) system paths (or the check failed), for example:"
+    grep -vx CHECKED <<< "$w" | head -5 | sed 's/^/  /' || true
+    echo "See docs/operations.md, \"System files the assistant can change\"."; exit 1
+  fi
+fi
+PATH=$FULLPATH
+EH=$(getent passwd "$U" | cut -d: -f6); OC=$EH/.openclaw; UNIT=openclaw-gateway.service
 GPKG=/usr/local/lib/node_modules/openclaw
 WIN=$ELARA_POLICY_DIR/allow-installs-until
 TS=$(date +%Y%m%d-%H%M); BK=$ELARA_GUEST_BACKUPS; WORK=$BK/update-$TS

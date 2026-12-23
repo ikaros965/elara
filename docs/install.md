@@ -47,7 +47,8 @@ ssh "$ELARA_SSH_HOST" true && echo ok
 
 ## 3. OpenClaw, first as the admin user (guest)
 1. Install Node.js 24 and **OpenClaw** from the official project: <https://github.com/openclaw/openclaw>
-   (this setup ran 2026.12.14, then 2026.12.16). Follow OpenClaw's own install and onboarding guide, but install it
+   (this setup ran 2026.12.14, then 2026.12.16). If you unpack the official Node.js archive yourself, add
+   `--no-same-owner` to `sudo tar`: its files are stored as uid 1001, which would later be the assistant's user. Follow OpenClaw's own install and onboarding guide, but install it
    **system-wide under `/usr/local`**, because the scripts expect it there. If your Node.js uses another folder:
 ```sh
 sudo npm install -g --prefix /usr/local openclaw

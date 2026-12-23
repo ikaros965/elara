@@ -42,7 +42,7 @@ CONF
 # Copy a guest script with its absolute paths pointed into the fake root (one pass, so nothing is rewritten twice).
 port(){
   mkdir -p "$R/home/admin/s"
-  sed -E "s@(^|[^A-Za-z0-9_.}/])/(etc|home|opt|run|root|usr/local|var/log|boot/grub|proc|sys|tmp)(/|[^A-Za-z0-9_-]|\$)@\1$R/\2\3@g; s@:/usr/bin:/bin@:$REALPATH@g" \
+  sed -E "s@(^|[^A-Za-z0-9_.}/])/(etc|home|opt|run|root|usr/local|var/log|boot/grub|proc|sys|tmp)(/|[^A-Za-z0-9_-]|\$)@\1$R/\2\3@g; s@PATH=/usr/sbin:/usr/bin:/bin@PATH=$B:$REALPATH@g; s@:/usr/bin:/bin@:$REALPATH@g" \
     "$REPO/scripts/guest/$1" > "$R/home/admin/s/$1"
 }
 go(){ # go <none|hangup|ctrlc|term> <script> [args]; output in $R/out, exit code in $rc
@@ -73,9 +73,13 @@ S
 }
 make_stubs(){
   local q='. "$R/state/lib"'
-  for c in chown passwd usermod gpasswd visudo loginctl pkill apparmor_parser modinfo modprobe aa-enabled swapoff unshare; do echo "$q" | mk $c; done
+  for c in passwd usermod gpasswd visudo loginctl pkill apparmor_parser modinfo modprobe aa-enabled swapoff unshare; do echo "$q" | mk $c; done
   mk sshd <<< "$q"'; [ "$1" = -T ] && echo "denyusers stubrt"; exit 0'
   mk sleep <<< 'exit 0'
+  # System paths the runtime user could change: $R/state/writable has lines "own <path>" (fixed by chown --from) or
+  # "mode <path>" (not fixed by that). Real file owners can't be faked without root.
+  mk chown <<< "$q"'; case "$*" in *--from=stubrt*) sed -i "/^own /d" "$R/state/writable" 2>/dev/null;; esac; exit 0'
+  mk find <<< 'case "${STUB_USER:-} $*" in "stubrt "*-writable*) cut -d" " -f2- "$R/state/writable" 2>/dev/null; exit 0;; esac; PATH=$REALPATH exec find "$@"'
   mk id <<< 'case "$1" in -u) [ -n "${2:-}" ] && echo 1001 || echo 0;; -nG) cat "$R/state/groups" | tr "\n" " "; echo;; *) echo stub;; esac'
   mk getent <<< 'n=$2; [ "$n" = "$(command -p id -un)" ] && { echo "$n:x:1000:1000::$R/home/admin:/bin/bash"; exit 0; }; grep -qx "$n" "$R/state/users" && echo "$n:x:1001:1001::$R/home/$n:/usr/sbin/nologin"'
   mk useradd <<< "$q"'; for u; do :; done; grep -qx "$u" "$R/state/users" && exit 9; echo "$u" >> "$R/state/users"; mkdir -p "$R/home/$u"'
@@ -176,6 +180,10 @@ check "R5 Ctrl-C after the cutover -> rolled back, rc 1" bash -c "[ $rc = 1 ] &&
 go none $S; check "R5 second run succeeds" [ "$rc" = 0 ]
 rt_fresh rt6; echo mine > "$R/etc/sudoers.d/admin-poweroff"; go none $S
 check "R6 a file that was there before is named and never deleted" bash -c "[ $rc = 1 ] && grep -q 'admin-poweroff already exists' '$R/all' && [ -s '$R/etc/sudoers.d/admin-poweroff' ]"
+rt_fresh rt7; printf 'own %s\n' "$R/usr/local/bin" "$R/usr/local/bin/node" > "$R/state/writable"; go none $S
+check "R7 Node files that the new user would own -> given to root before the gateway moves, rc 0" bash -c "[ $rc = 0 ] && [ ! -s '$R/state/writable' ] && [ \$(grep -n -m1 'chown.*--from=stubrt' '$LOG' | cut -d: -f1) -lt \$(grep -n -m1 'disable --now' '$LOG' | cut -d: -f1) ]"
+rt_fresh rt8; echo "mode $R/opt/shared/tool" > "$R/state/writable"; go none $S
+check "R8 a system file the new user can write to for another reason -> named, rc 1, rolled back" bash -c "[ $rc = 1 ] && grep -q 'opt/shared/tool' '$R/all' && $(declare -f undone); R='$R' A='$A' undone"
 fi
 
 # ======================================================================================================
@@ -231,6 +239,8 @@ fresh u4; ws; yes_stub; FAKE_HANG="install -g" up ctrlc
 check "P4 Ctrl-C during npm install -> rc 1, old core + data back, gateway runs" bash -c "[ $rc = 1 ] && $(declare -f restored); R='$R' O='$O' restored"
 fresh u5; ws; yes_stub; FAKE_HANG="--user stop" up hangup
 check "P5 dropped session while the gateway stops (nothing changed yet) -> gateway started again" restored
+fresh u6; ws; yes_stub; printf 'own %s\n' "$R/usr/local/bin" "$R/usr/local/bin/npm" > "$R/state/writable"; FAIL_AT=8 up none
+check "P6 the assistant could have replaced npm -> refused before anything runs as root, gateway untouched" bash -c "[ $rc = 1 ] && grep -q 'REFUSED, nothing changed: stubrt can change 2 ' '$R/all' && ! grep -qE '^root: (npm|node|openclaw|install|systemctl)|--user stop' '$LOG' && $(declare -f restored); R='$R' O='$O' restored"
 unset BASH_ENV
 fi
 

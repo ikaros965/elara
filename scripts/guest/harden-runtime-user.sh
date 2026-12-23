@@ -9,8 +9,10 @@
 # - Any error, failed check, Ctrl-C or dropped SSH session from step 3 on => one rollback: the admin's gateway runs
 #   again and everything this run created (user, home copy, sudo rules, sshd rule, policy, Chromium copy) is removed,
 #   so the script can simply be run again. After a dropped session, read /var/log/harden-runtime-user-rollback.log.
+# - System files that the new user would own or could write to are given to root (only in /usr/local), or the script
+#   stops. A rollback leaves them with root: before this run they belonged to no user at all.
 # Testing: the ORIGINAL ran once on the author's guest (Ubuntu 24.04 arm64). THIS generic version is
-# stub-tested only (tests/guest-rollback-test.sh: R1-R6, fake commands).
+# stub-tested only (tests/guest-rollback-test.sh: R1-R8, fake commands).
 set -Eeuo pipefail
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 cd /
@@ -30,6 +32,8 @@ step(){ CUR="$*"; echo; echo "== $*"; }
 as_admin(){ runuser -u $L -- env HOME=$LH XDG_RUNTIME_DIR=/run/user/$LUID "$@"; }
 as_elara(){ runuser -u $U -- env HOME=$EH XDG_RUNTIME_DIR=/run/user/"$(id -u "$U")" PATH=/usr/local/bin:/usr/bin:/bin "$@"; }
 must_fail(){ if "$@" >/dev/null 2>&1; then echo "  FAIL (allowed): $*"; return 1; else echo "  ok (denied): $*"; fi; }
+# Everything $U owns or can write to in system folders (checked as $U, so groups and ACLs count), then CHECKED.
+sys_writable(){ runuser -u "$U" -- env PATH=/usr/sbin:/usr/bin:/bin sh -c 'find /usr /usr/local /opt /etc /boot /srv -xdev ! -type l \( -user "$1" -o -writable \) -print 2>/dev/null; echo CHECKED' _ "$U" | sort -u; }
 rollback(){
   trap - ERR; trap '' HUP INT TERM; set +e
   [ "$BASHPID" = "$$" ] || exit 1            # only the main shell rolls back
@@ -92,6 +96,21 @@ CREATING=1
 useradd --create-home --home-dir $EH --shell /usr/sbin/nologin --user-group $U
 passwd -l $U >/dev/null
 chmod 750 $EH
+
+step "3b system files that $U could change"
+# The official Node.js archive stores its files as uid 1001. Unpacked as root, they keep that number, and the first new
+# user after the admin gets exactly that uid. $U could then replace programs that root runs.
+w=$(sys_writable); n=$(grep -vxc CHECKED <<< "$w" || true)
+if [ "$n" != 0 ]; then
+  echo "  $n found; giving those in /usr/local that belong to $U to root"
+  chown -hR --from="$U" root:root /usr/local; chown -hR --from=":$U" root:root /usr/local
+  w=$(sys_writable)
+fi
+if [ "$w" != CHECKED ]; then
+  echo "  $U can still change these (or the check failed); fix them by hand, then run this again:"
+  grep -vx CHECKED <<< "$w" | head -10 | sed 's/^/    /' || true; false
+fi
+echo "  ok: none"
 
 step "4 sudoers rule + sshd deny"
 echo "$L ALL=($U) NOPASSWD: ALL" > "$SUDO1"

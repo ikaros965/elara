@@ -71,6 +71,6 @@ echo "  md5 Mac:   $m1"; echo "  md5 guest: $m2"
 
 say "run guest update (sudo password, release notes, then type yes)"
 if [ "$DRY" = 1 ]; then ssh -t "$SH" "DRY=1 FAIL_AT=${FAIL_AT:-} bash ~/elara-update-guest.sh $VER"; rc=$?   # FAIL_AT: dry-run test hook only
-else ssh -t "$SH" "sudo bash ~/elara-update-guest.sh $VER"; rc=$?; fi
+else ssh -t "$SH" "sudo /usr/bin/bash ~/elara-update-guest.sh $VER"; rc=$?; fi
 echo; echo "guest script exit code: $rc ($([ $rc = 0 ] && echo success || echo 'FAILED/aborted — see output above; rollback runs automatically inside'))"
 exit $rc

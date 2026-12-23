@@ -24,6 +24,8 @@ stub-tested against fake commands. None has run on a real machine yet.
   and a second run after a failure.
 - `harden-lock-workspace.sh --relock`, to lock the workspace again after restoring a backup.
 - Docs: `lume run --vnc disabled` (Lume 0.6.0+) as the better option, not tested by us.
+- The runtime-user script gives system files that the assistant would own back to root, or stops; the update script
+  refuses to run as root while the assistant can change any system path.
 ### Fixed
 - Dead man's switch: "disconnected" counted as connected; ages in days and unreadable ages counted as fresh; a missing
   heartbeat job counted as healthy; alerts with a line break or quote were never sent to Telegram.
