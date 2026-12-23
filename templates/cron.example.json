@@ -1,0 +1,30 @@
+{
+  "_comment": "ILLUSTRATIVE scheduled jobs, in the shape `openclaw cron list --json` showed in OpenClaw 2026.12.16. Create your own jobs with OpenClaw's cron commands (see its docs); this file shows the fields we relied on. Every job gets an explicit toolsAllow list (least privilege) and an explicit timezone. Keep the number of jobs small on free tiers: we went from about 225 to about 42 model calls a day.",
+  "jobs": [
+    {
+      "name": "heartbeat",
+      "schedule": { "kind": "cron", "expr": "0 */6 * * *", "tz": "Europe/London" },
+      "sessionTarget": "isolated",
+      "payload": { "kind": "agentTurn", "lightContext": true, "toolsAllow": [],
+                   "message": "Heartbeat. Reply with NO_REPLY." },
+      "delivery": { "mode": "announce", "channel": "last" },
+      "_note": "A silent liveness job: the host dead man's switch alerts if its last run is too old (HEARTBEAT_CRON_NAME, HEARTBEAT_OVERDUE_MIN)."
+    },
+    {
+      "name": "morning-brief",
+      "schedule": { "kind": "cron", "expr": "0 7 * * *", "tz": "Europe/London" },
+      "sessionTarget": "isolated",
+      "payload": { "kind": "agentTurn", "toolsAllow": ["read", "ls", "memory_search", "memory_get", "web_search", "web_fetch"],
+                   "message": "Write a short morning brief: the weather for my city, and up to three headlines on topics in USER.md. At most 2 web searches. If health/PAUSED says PAUSED, reply NO_REPLY." },
+      "delivery": { "mode": "announce", "target": "owner", "channel": "telegram" }
+    },
+    {
+      "name": "weekly-report",
+      "schedule": { "kind": "cron", "expr": "0 9 * * 0", "tz": "Europe/London" },
+      "sessionTarget": "isolated",
+      "payload": { "kind": "agentTurn", "lightContext": true, "toolsAllow": ["read", "ls", "memory_search", "memory_get"],
+                   "message": "Weekly report: read health/brain-check.tsv (if present) and summarise how often each model answered and how often a fallback was needed. Keep it to 5 lines." },
+      "delivery": { "mode": "announce", "target": "owner", "channel": "telegram" }
+    }
+  ]
+}

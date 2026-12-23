@@ -1,0 +1,20 @@
+# Never commit real settings, keys or data
+elara.conf
+!scripts/elara.conf.example
+secrets.json
+*.key
+*.enc
+*.sha256
+*.tgz
+*.tar.gz
+*.log
+.env
+.env.*
+# backups and editor/OS clutter
+*.bak
+*.bak-*
+*.orig
+*~
+.DS_Store
+__pycache__/
+*.pyc

@@ -1,0 +1,26 @@
+# Elara
+
+> A template for running a private AI assistant (OpenClaw) in a Lume Linux VM on an Apple Silicon Mac, reachable on
+> Telegram, with least-privilege hardening, an independent dead man's switch, encrypted backups, a backup-first
+> update procedure and hidden-input key rotation. Free tiers only. Version 0.1; the install guide is not yet tested
+> from scratch. This repository holds no personal data and is not anyone's running assistant.
+
+## Docs
+- [README](README.md): what it is, requirements, what works, known limits
+- [Install guide](docs/install.md): step by step (untested from scratch)
+- [Architecture](docs/architecture.md): Mac, VM, users, gateway, data flow
+- [Configuration](docs/configuration.md): settings file, OpenClaw settings, SecretRefs
+- [Security model](docs/security-model.md): trust boundaries and known limits
+- [Operations](docs/operations.md): health check, maintenance, updates, keys, backups, troubleshooting
+- [Providers](docs/providers.md): free-tier limits and privacy terms (snapshot, December 2026)
+- [Lessons](docs/lessons.md): general lessons from the build
+
+## Code
+- [scripts/elara.conf.example](scripts/elara.conf.example): the one settings file
+- [scripts/host/](scripts/host/): Mac scripts (watchdog, dead man's switch, backup, battery guard, update, pf)
+- [scripts/guest/](scripts/guest/): VM scripts (hardening, update, install policy, key rotation)
+- [templates/](templates/): the assistant's workspace files, example config, cron jobs, launchd agents
+
+## For contributors
+- [AGENTS.md](AGENTS.md): rules for coding agents working on this repository
+- [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [ROADMAP.md](ROADMAP.md)

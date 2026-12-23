@@ -1,0 +1,94 @@
+// openclaw.example.json5 — ILLUSTRATIVE. It shows the settings this template relies on, with the values we used.
+// It is NOT a complete config: create yours with OpenClaw's own onboarding, then apply these settings with
+// `openclaw config set` / `openclaw config patch`, and check with `openclaw config validate`.
+// Key names were valid in OpenClaw 2026.12.16. They can change between releases; OpenClaw's docs win.
+// No secrets here: every key is a SecretRef into a private file (see secrets.example.json).
+{
+  agents: {
+    defaults: {
+      workspace: "/home/elara/.openclaw/workspace",
+      userTimezone: "Europe/London",                         // your timezone, explicitly (not the VM's)
+      model: {
+        primary: "googleai/gemini-3.5-flash-lite",
+        // Fallbacks on DIFFERENT backends; never two from the same backend next to each other.
+        fallbacks: ["nim/nvidia/nemotron-3.5-super-vl-120b-a12b", "zai/glm-4.5-flash", "nim-minimax/minimaxai/minimax-m3.1-flash"],
+      },
+      models: {                                              // short aliases (convenience only)
+        "googleai/gemini-3.5-flash-lite": { alias: "gemini-lite" },
+        "zai/glm-4.5-flash": { alias: "glm-flash" },
+      },
+      modelPolicy: {                                         // the only models a session may switch to
+        allow: ["googleai/gemini-3.5-flash-lite", "nim/nvidia/nemotron-3.5-super-vl-120b-a12b", "zai/glm-4.5-flash", "nim-minimax/minimaxai/minimax-m3.1-flash"],
+      },
+      skills: ["weather"],                                   // explicit skill allowlist, so updates can't add skills
+    },
+    entries: { main: { subagents: { delegateToolsWithoutOwnAllowlist: false } } },
+  },
+
+  tools: {
+    profile: "full",
+    // Allowlist of real tools. Check what a fresh session actually gets (docs/operations.md, "effective tools").
+    allow: ["read", "ls", "write", "edit", "memory_get", "memory_search", "web_search", "web_fetch",
+            "view_image", "browser", "tts"],
+    deny: ["exec", "process", "apply_patch"],
+    fs: { workspaceOnly: true },                              // file tools can't leave the workspace
+    media: {
+      audio: { enabled: true },
+      image: { enabled: true },
+      models: [
+        { provider: "groq", model: "whisper-large-v3-turbo", capabilities: ["audio"] },
+        { provider: "nim", model: "nvidia/nemotron-3.5-super-vl-120b-a12b", capabilities: ["image"] },
+        { provider: "googleai", model: "gemini-3.5-flash-lite", capabilities: ["image"] },
+      ],
+    },
+  },
+
+  channels: {
+    telegram: {
+      dmPolicy: "allowlist",                                 // only you can talk to the assistant
+      allowFrom: ["telegram:<YOUR_NUMERIC_TELEGRAM_ID>"],
+      botToken: { source: "file", provider: "elarafile", id: "/telegram/botToken" },
+    },
+  },
+  commands: { ownerAllowFrom: ["telegram:<YOUR_NUMERIC_TELEGRAM_ID>"] },
+
+  tts: {
+    auto: "inbound",                                         // voice reply only to a voice note
+    persona: "assistant-en",
+    personas: { "assistant-en": { provider: "microsoft", providers: { microsoft: { speakerVoice: "en-US-AvaNeural" } } } },
+    modelOverrides: { enabled: false },                      // see docs/lessons.md ("voice tags")
+  },
+
+  browser: { executablePath: "/opt/ms-playwright/chromium_headless_shell-<build>/chrome-headless-shell-linux-arm64/chrome-headless-shell" },
+
+  security: {
+    installPolicy: {
+      exec: { command: "/opt/openclaw-policy/openclaw-install-policy", trustedDirs: ["/opt/openclaw-policy"] },
+    },
+  },
+  update: { checkOnStart: false, channel: "stable", auto: { enabled: false } },
+
+  plugins: {
+    allow: ["telegram", "memory-core", "browser", "tavily", "groq", "microsoft", "web-readability", "document-extract"],
+    entries: { tavily: { config: { webSearch: { apiKey: { source: "file", provider: "elarafile", id: "/tavily/apiKey" } } } } },
+  },
+
+  models: {
+    providers: {
+      // Provider keys must not equal a model vendor prefix (use "nim", not "nvidia"); see docs/lessons.md.
+      googleai: { apiKey: { source: "file", provider: "elarafile", id: "/providers/googleai" } /* , baseUrl, api, models */ },
+      nim: { apiKey: { source: "file", provider: "elarafile", id: "/providers/nvidia" } },
+      "nim-minimax": { apiKey: { source: "file", provider: "elarafile", id: "/providers/nvidia" }, timeoutSeconds: 20 },
+      zai: { apiKey: { source: "file", provider: "elarafile", id: "/providers/zai" }, timeoutSeconds: 120 },
+      groq: { apiKey: { source: "file", provider: "elarafile", id: "/providers/groq" } },
+    },
+  },
+
+  gateway: { auth: { token: { source: "file", provider: "elarafile", id: "/gateway/token" } } },
+
+  secrets: {
+    providers: {
+      elarafile: { source: "file", path: "/home/elara/.config/openclaw-secrets/secrets.json", mode: "json" },
+    },
+  },
+}

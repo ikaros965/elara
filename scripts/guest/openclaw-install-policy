@@ -1,0 +1,27 @@
+#!/usr/bin/python3 -I
+# OpenClaw operator install policy: block ALL plugin/skill installs and updates unless a time-limited maintenance
+# window is open. The backup-first update script opens the window by writing an epoch deadline to WINDOW_FILE, and
+# closes it by writing 0. Fail-closed: a missing or unreadable window file means "blocked".
+# Installed root-owned (755) in ELARA_POLICY_DIR by harden-runtime-user.sh, which also rewrites WINDOW_FILE below.
+# OpenClaw only trusts a policy script whose parent folder is owned by root or the gateway user.
+# Testing: the ORIGINAL ran on the author's guest. THIS version (same logic, generic message) was only run locally
+# on fake input (window closed -> block).
+import json, sys, time
+WINDOW_FILE = "/opt/openclaw-policy/allow-installs-until"
+try:
+    req = json.load(sys.stdin)
+except Exception:
+    req = {}
+try:
+    until = int(open(WINDOW_FILE).read().strip())
+except Exception:
+    until = 0
+tt = str(req.get("targetType", "?"))[:20]
+tn = str(req.get("targetName", "?"))[:80]
+if until > time.time():
+    out = {"protocolVersion": 1, "decision": "allow"}
+else:
+    out = {"protocolVersion": 1, "decision": "block",
+           "reason": "Installs/updates are blocked outside a backup-first maintenance window. Blocked " + tt + ": " + tn,
+           "findings": [{"ruleId": "maintenance-window", "message": "no active maintenance window", "severity": "warn"}]}
+sys.stdout.write(json.dumps(out))
