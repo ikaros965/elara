@@ -53,7 +53,7 @@ tools).
 | Update driver (Mac side) | drove one real update (2026.12.14 → .16) | stub-tested (U1–U6), guest side stubbed |
 | Hidden-input key rotation | ran on the guest | stub-tested (K1–K9) |
 | Guest update script with rollback | one real update, many re-checks | rollback stub-tested (P1–P5); its final checks are not |
-| pf rule closing the VM console port | ran once | syntax-checked only |
+| pf rule closing the VM console port | ran once | stub-tested (V0–V5) |
 | Hardening: runtime user, workspace lock, fsck | each ran once | stub-tested (R1–R6, L1–L9, F1–F6) |
 | Hardening: AppArmor, zram | each ran once | rollback stub-tested (A1–A3, Z1–Z3) |
 | launchd installer | new | stub-tested (I1) |

@@ -3,10 +3,11 @@
 #   Install:   sudo bash elara-pf-vnc-install.sh
 #   Rollback:  sudo bash elara-pf-vnc-install.sh --rollback
 # Touches ONLY pf sub-anchor com.apple/900.elara-vnc and 3 files. Never loads, reloads or flushes the main ruleset,
-# /etc/pf.conf, or any Apple anchor. Rolls itself back if any step or verification fails.
+# /etc/pf.conf, or any Apple anchor. Rolls itself back if any step or verification fails, on Ctrl-C and if the
+# Terminal window or SSH session goes away (then read /var/log/elara-pf-vnc-rollback.log).
 # Why: lume 0.3.14 always starts a VNC server on all interfaces, and the macOS Application Firewall did not block it.
-# Testing: the ORIGINAL ran on the author's Mac (macOS 26). THIS generic version is syntax-checked only (it needs root
-# and pf, so it has no stub test). The port comes from ELARA_VNC_PORT in elara.conf (default 5905).
+# Testing: the ORIGINAL ran on the author's Mac (macOS 26). THIS generic version is stub-tested only
+# (tests/stub-test.sh pf: V1-V5, fake pfctl and launchctl). The port comes from ELARA_VNC_PORT in elara.conf (default 5905).
 set -u
 # settings: $ELARA_CONF, else the invoking user's ~/.config/elara/elara.conf (read-only; only ELARA_VNC_PORT is used)
 SU_HOME=""; [ -n "${SUDO_USER:-}" ] && SU_HOME=$(dscl . -read "/Users/$SUDO_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
@@ -21,6 +22,7 @@ HELP=/usr/local/libexec/elara-pf-vnc
 PL=/Library/LaunchDaemons/ai.elara.pf-vnc.plist
 LBL=ai.elara.pf-vnc
 TOK=/var/run/elara-pf-vnc.token
+SIGLOG=/var/log/elara-pf-vnc-rollback.log
 TMP=$(mktemp -d /tmp/pfvnc.XXXXXX); trap 'rm -rf "$TMP"' EXIT
 
 [ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
@@ -34,7 +36,19 @@ rollback() {
   echo "   anchor rules now: $(pfctl -a "$A" -sr 2>/dev/null | wc -l | tr -d ' ') (expect 0)"
   echo "== rollback done"
 }
-fail() { echo "!! FAILED: $*"; rollback; exit 1; }
+fail() {
+  trap '' HUP INT TERM
+  echo "!! FAILED: $*"; rollback
+  echo "!! port $PORT is NOT protected by pf now; run this script again"; exit 1
+}
+on_signal() {
+  trap '' HUP INT TERM
+  if [ "$1" = HUP ]; then   # the terminal is gone: log to a file
+    if { : >> "$SIGLOG"; } 2>/dev/null; then exec >> "$SIGLOG" 2>&1; else exec > /dev/null 2>&1; fi
+    date -u +%FT%TZ
+  fi
+  fail "interrupted (SIG$1)"
+}
 [ "${1:-}" = "--rollback" ] && { rollback; exit 0; }
 
 echo "== 1. preflight (read-only)"
@@ -86,6 +100,7 @@ plutil -lint "$TMP/plist" >/dev/null || { echo "plist invalid -> abort (nothing 
 sh -n "$TMP/helper" || { echo "helper syntax error -> abort (nothing changed)"; exit 1; }
 
 echo "== 3. install files"
+trap 'on_signal HUP' HUP; trap 'on_signal INT' INT; trap 'on_signal TERM' TERM
 mkdir -p /usr/local/libexec
 install -o root -g wheel -m 644 "$TMP/anchor" "$ANCH"  || fail "install anchor"
 install -o root -g wheel -m 755 "$TMP/helper" "$HELP"  || fail "install helper"
@@ -104,5 +119,6 @@ pfctl -sr 2>/dev/null | grep -q 'anchor "com.apple/\*"' || fail "main ruleset lo
 pfctl -a com.apple -sA 2>/dev/null | grep -v '900.elara-vnc' > "$TMP/apple-after"
 grep -v '900.elara-vnc' "$TMP/apple-before" | diff -q - "$TMP/apple-after" >/dev/null || fail "Apple sub-anchors changed"
 [ -s "$TOK" ] || fail "no pf enable token recorded"
+trap - HUP INT TERM
 echo "   pf enabled, 2 rules in $A, Apple anchors unchanged, LaunchDaemon $LBL loaded"
 echo "== DONE. Test from the VM that the port is now closed on the Mac's Wi-Fi address (elara-deadman.sh --fw-now)."

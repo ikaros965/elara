@@ -5,7 +5,7 @@
 # notifiers (osascript, security, curl) are stubs that only write to log files in the temp folder.
 # The VM name is fake and no real host is contacted.
 #   bash tests/stub-test.sh            all suites
-#   bash tests/stub-test.sh watchdog   one suite: watchdog deadman backup battery update launchd keyset docs
+#   bash tests/stub-test.sh watchdog   one suite: watchdog deadman backup battery update launchd keyset pf docs
 set -u
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/elara-stub.XXXXXX"); [ -n "${KEEP_TMP:-}" ] || trap 'rm -rf "$T"' EXIT
@@ -384,6 +384,37 @@ check "K9 reload hangs -> no crash, old key back in the file and reloaded, rc 1"
 rm -f "$T_OC"; printf 'fake-gq-HANG-000005' | env -u ES_FAKE_ACTIVATE FAKE_OC_HANGS=9 ES_RUN_TIMEOUT=4 ES_FAKE_HTTP=200 bash "$S" groq > "$T/ks.log" 2>&1; rc=$?
 check "K9 reload hangs twice -> old key in the file, says the gateway did not reload it" bash -c "[ $rc = 1 ] && grep -q 'did not reload it' '$T/ks.log' && grep -q fake-gq-OLD-0000001 '$SF'"
 unset T_OC ES_SECRETS ES_RB ES_FAKE_ACTIVATE ES_RETRY_WAIT
+fi
+
+# ======================================================================================================
+if want pf; then echo "== VNC firewall installer (paths in a temp folder, fake pfctl/launchctl)"
+P=$T/pf; PB=$P/bin; mkdir -p "$PB" "$P"/{etc/pf.anchors,usr/local,Library/LaunchDaemons,var/run,var/log,tmp}; export P
+pmk(){ { echo '#!/bin/bash'; echo 'echo "$(basename "$0") $*" >> "$STUBLOG"'; cat; } > "$PB/$1"; chmod +x "$PB/$1"; }
+pmk id <<< 'echo 0'
+pmk lsof <<< 'exit 0'
+pmk install <<< 'a=(); while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2;; *) a+=("$1"); shift;; esac; done; exec /usr/bin/install "${a[@]}"'
+pmk pfctl <<'EOF'
+case "$*" in
+  "-s info") echo "Status: Enabled";; "-sr") echo 'anchor "com.apple/*" all';; "-a com.apple -sA") echo "com.apple/200.AirDrop";;
+  *"-F rules") rm -f "$P/loaded";; *"-sr") [ -e "$P/loaded" ] && [ -z "${FAKE_RULES_MISSING:-}" ] && printf 'pass port = 59905\nblock port = 59905\n';;
+esac; exit 0
+EOF
+# launchd finishes the load even if the caller is interrupted (FAKE_HANG: it takes 4 s)
+pmk launchctl <<'EOF'
+case "$1" in bootstrap) touch "$P/loaded"; echo 1 > "$P/var/run/elara-pf-vnc.token"; [ -n "${FAKE_HANG:-}" ] && { touch "$P/hang"; /bin/sleep 4; };; bootout) rm -f "$P/loaded";; esac; exit 0
+EOF
+sed -E "s@(^|[^A-Za-z0-9_.}/])/(etc/pf\\.anchors|usr/local|Library/LaunchDaemons|var/run|var/log|tmp)/@\\1$P/\\2/@g; s/^sleep 3$/sleep 1/" "$REPO/scripts/host/elara-pf-vnc-install.sh" > "$P/install.sh"
+check "V0 the test copy has no real system paths left" bash -c "! grep -vE '^ *#' '$P/install.sh' | grep -E '(=|[ \"])/(etc/pf.anchors|usr/local|Library/LaunchDaemons|var/run|var/log)/'"
+pf(){ rm -f "$P/hang"; reset_logs; env -u SUDO_USER PATH="$PB:$PATH" python3 "$REPO/tests/pty-drive.py" "$1" "$P/out" "$P/hang" /bin/bash "$P/install.sh"; rc=$?; [ "$1" = none ] || /bin/sleep 5; }
+files(){ ls "$P"/etc/pf.anchors/* "$P"/usr/local/libexec/* "$P"/Library/LaunchDaemons/* "$P"/var/run/* 2>/dev/null | wc -l | tr -d ' '; }
+pf none; check "V1 all good -> rc 0, 3 files + token, rules loaded" [ "$rc:$(files):$(ls "$P/loaded" 2>/dev/null | wc -l | tr -d ' ')" = 0:4:1 ]
+rm -rf "$P/loaded" "$P"/etc/pf.anchors/* "$P"/usr/local/libexec "$P"/Library/LaunchDaemons/* "$P"/var/run/*
+FAKE_RULES_MISSING=1 pf none; check "V2 failed verification -> rc 1, everything removed" [ "$rc:$(files)" = 1:0 ]
+FAKE_HANG=1 pf hangup; check "V3 closed terminal during the load -> files, token and rules removed" bash -c "[ $(files) = 0 ] && [ ! -e '$P/loaded' ]"
+check "V3 the rollback is logged once and says the port is unprotected" bash -c "[ \"\$(grep -c 'rollback done' '$P/var/log/elara-pf-vnc-rollback.log')\" = 1 ] && grep -q 'NOT protected' '$P/var/log/elara-pf-vnc-rollback.log'"
+FAKE_HANG=1 pf ctrlc; check "V4 Ctrl-C during the load -> rc 1, everything removed, one rollback" bash -c "[ $rc:$(files) = 1:0 ] && [ ! -e '$P/loaded' ] && [ \$(grep -c 'rollback done' '$P/out') = 1 ]"
+pf none; check "V5 a second run after that succeeds" [ "$rc:$(files)" = 0:4 ]
+check "V5 only our own anchor was ever changed" bash -c "! grep -E '^pfctl .*(-F|-f)' '$STUBLOG' | grep -v 'com.apple/900.elara-vnc'"
 fi
 
 # ======================================================================================================

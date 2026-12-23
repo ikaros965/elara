@@ -32,6 +32,7 @@ stub-tested against fake commands. None has run on a real machine yet.
   `harden-fsck.sh` no longer overwrites later edits; the workspace lock no longer undoes itself when no memory is found.
 - Backup: leaves out cache folders by exact name only, and never inside the workspace (notes with "cache" in the name
   were skipped); a database in a cache folder no longer breaks it.
+- VNC firewall installer: Ctrl-C or a closed Terminal now rolls back too.
 - Key rotation: a hanging reload restores the old key instead of crashing.
 - Host scripts are executable, and the brain check after an update runs; `install-launchd.sh` works on a new account.
 - Install and operations guides: re-ordered, and commands that failed in a fresh Terminal corrected.

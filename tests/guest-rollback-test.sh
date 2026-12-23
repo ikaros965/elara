@@ -22,38 +22,6 @@ hasnt(){ ! grep -q -- "$2" "$1" 2>/dev/null; }
 count(){ [ "$(grep -c -- "$2" "$1" 2>/dev/null)" = "$3" ]; }
 ME=$(id -un); BASH5=$BASH; export REALPATH=$PATH
 
-# ---------- pseudo-terminal driver: drive.py <none|hangup|ctrlc|term> <log> <hang-marker> <command...> ----------
-cat > "$T/drive.py" <<'PY'
-import os, pty, select, signal, sys, time
-how, log, marker, cmd = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
-pid, fd = pty.fork()
-if pid == 0: os.execvp(cmd[0], cmd)
-out = open(log, "wb"); end = time.time() + 120; acted = how == "none"; status = None
-while time.time() < end:
-    if fd is not None and select.select([fd], [], [], 0.05)[0]:
-        try: d = os.read(fd, 65536)
-        except OSError: d = b""
-        if d: out.write(d); out.flush()
-        else: os.close(fd); fd = None
-    elif fd is None: time.sleep(0.05)
-    if not acted and os.path.exists(marker):
-        time.sleep(0.3); acted = True
-        if how == "hangup": os.close(fd); fd = None
-        elif how == "ctrlc": os.write(fd, b"\x03")
-        elif how == "term": os.kill(pid, signal.SIGTERM)
-    p, st = os.waitpid(pid, os.WNOHANG)
-    if p:
-        status = st
-        while fd is not None and select.select([fd], [], [], 0.2)[0]:
-            try: d = os.read(fd, 65536)
-            except OSError: break
-            if not d: break
-            out.write(d)
-        break
-if status is None: os.kill(pid, signal.SIGKILL); os.waitpid(pid, 0); print("timeout"); sys.exit(99)
-if not acted: print("never reached the hang point")
-sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status))
-PY
 
 # ---------- a fresh fake root ----------
 fresh(){
@@ -79,7 +47,7 @@ port(){
 }
 go(){ # go <none|hangup|ctrlc|term> <script> [args]; output in $R/out, exit code in $rc
   local how=$1 s=$2; shift 2; rm -f "$MARK"; port "$s"
-  ELARA_CONF="$R/etc/elara/elara.conf" PATH="$B:$REALPATH" python3 "$T/drive.py" "$how" "$R/out" "$MARK" "$BASH5" "$R/home/admin/s/$s" "$@"; rc=$?
+  ELARA_CONF="$R/etc/elara/elara.conf" PATH="$B:$REALPATH" python3 "$REPO/tests/pty-drive.py" "$how" "$R/out" "$MARK" "$BASH5" "$R/home/admin/s/$s" "$@"; rc=$?
   # A script that dies at once leaves its running command behind; judge the result only after that has finished too.
   [ "$how" = none ] || /bin/sleep 5
   cat "$R/out" "$R"/var/log/*-rollback.log > "$R/all" 2>/dev/null; return 0
