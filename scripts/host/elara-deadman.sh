@@ -12,7 +12,7 @@
 #
 # Store the alert token once (hidden prompt):  security add-generic-password -U -a "$USER" -s "$ALERT_KEYCHAIN_ITEM" -w
 # Testing: the ORIGINAL ran every 15 min on the author's Mac. THIS generic version is syntax-checked and stub-tested only
-# (tests/stub-test.sh deadman: D1-D13, fake ssh/lume/notifiers).
+# (tests/stub-test.sh deadman: D1-D14, fake ssh/lume/notifiers).
 set -uo pipefail
 # shellcheck source=../lib/common.sh
 . "$(dirname "$0")/../lib/common.sh" 2>/dev/null || . "$HOME/.local/libexec/elara/lib/common.sh"
@@ -209,7 +209,9 @@ vm_up=$(guest 'cut -d. -f1 /proc/uptime' 2>/dev/null || true)
 if isnum "$vm_up" && [ "$vm_up" -lt "$GRACE_SEC" ]; then echo "deadman: VM just booted; skip"; exit 0; fi
 
 # 1. VM running?
-if "$LUME" ls 2>/dev/null | awk -v n="$ELARA_VM" '$1==n' | grep -c running >/dev/null; then recover vm_down
+lst=$(elara_limit "${LUME_LIMIT:-30}" "$LUME" ls 2>/dev/null); rc=$?   # normal: under 1 s
+if [ "$rc" = 142 ]; then fire lume_timeout "lume did not answer within ${LUME_LIMIT:-30} s; can't tell from the Mac if the VM is running"   # go on: the VM may be fine
+elif awk -v n="$ELARA_VM" '$1==n' <<<"$lst" | grep -c running >/dev/null; then recover lume_timeout; recover vm_down
 else fire vm_down "VM '$ELARA_VM' is not running (lume ls)"; exit 0; fi
 
 # 2. Gateway unit active?

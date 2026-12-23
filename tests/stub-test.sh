@@ -53,7 +53,8 @@ mk lume <<'EOF'
 #!/bin/bash
 echo "lume $*" >> "$STUBLOG"
 case "$1" in
-  ls)   echo "name os cpu mem disk display status"; echo "stubvm-not-real linux 2 3GB 14GB - ${FAKE_LUME_STATUS:-running}";;
+  ls)   [ -z "${FAKE_LUME_HANG:-}" ] || exec /bin/sleep 20
+        echo "name os cpu mem disk display status"; echo "stubvm-not-real linux 2 3GB 14GB - ${FAKE_LUME_STATUS:-running}";;
   stop) exit 0;;
   run)  trap 'echo "lume run got INT" >> "$STUBLOG"; exit 0' INT
         echo "VNC server started: vnc://:${FAKE_VNC_PW:-pw}@127.0.0.1:59905"; echo "VNC again: vnc://:${FAKE_VNC_PW:-pw}@127.0.0.1:59905" >&2
@@ -267,6 +268,9 @@ check "D12 a command in the VM never returns -> cut off, alert, the other checks
 reset_logs; bash "$D" > /dev/null 2>&1; check "D12 the next run works and reports the recovery" has "$NOTIFYLOG" "recovered \[vm_timeout\]"
 rm -f "$T/state"/alert_*; reset_logs; mute_on; t0=$SECONDS; GUEST_LIMIT=2 PATH="$T/mute:$PATH" bash "$D" > /dev/null 2>&1; dt=$((SECONDS-t0)); mute_off
 check "D13 the VM accepts the connection but never answers (real ssh) -> cut off, alert" bash -c "[ $dt -lt 25 ] && grep -q 'TG: Elara ALERT \[vm_timeout\]' '$NOTIFYLOG'"
+rm -f "$T/state"/alert_*; reset_logs; t0=$SECONDS; FAKE_LUME_HANG=1 LUME_LIMIT=2 bash "$D" > /dev/null 2>&1; dt=$((SECONDS-t0))
+check "D14 lume hangs -> cut off, its own alert (not 'VM down'), the VM checks still run" bash -c "[ $dt -lt 15 ] && grep -q 'TG: Elara ALERT \[lume_timeout\]' '$NOTIFYLOG' && ! grep -q vm_down '$NOTIFYLOG' && grep -q 'cron list' '$STUBLOG'"
+reset_logs; bash "$D" > /dev/null 2>&1; check "D14 the next run works and reports the recovery" has "$NOTIFYLOG" "recovered \[lume_timeout\]"
 rm -f "$T/state"/alert_*
 reset_logs; bash "$D" --notify "hello stub" > /dev/null 2>&1
 check "D10 --notify -> both paths" bash -c "grep -q 'MAC: Elara hello stub' '$NOTIFYLOG' && grep -q 'TG: hello stub' '$NOTIFYLOG'"

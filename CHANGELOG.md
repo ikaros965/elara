@@ -39,6 +39,7 @@ stub-tested against fake commands. None has run on a real machine yet.
 - VNC firewall installer: Ctrl-C or a closed Terminal now rolls back too.
 - Every call from the Mac to the VM has a hard time limit. A VM that stops answering now causes an alert instead of
   silencing the dead man's switch and the backups.
+- Dead man's switch: `lume ls` has a time limit too; a hanging Lume causes its own alert.
 - Backup: only `--new-key` creates the backup key, and it never replaces one. A missing key stops the backup and alerts.
 - Dead man's switch: checks every open Lume port, not just the first; VM recoveries during the quiet time are counted in
   the next alert.

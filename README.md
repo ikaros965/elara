@@ -47,7 +47,7 @@ tools).
 | Part | Original (author's machine) | This generic version |
 |---|---|---|
 | Watchdog: keeps the VM up, clean stop, recovers a powered-off guest | ran since mid-Dec 2026 | stub-tested (W1–W5) |
-| Dead man's switch: VM, gateway, Telegram, missed jobs, brain check, firewall/VNC | ran since mid-Dec 2026 | stub-tested (D1–D13) |
+| Dead man's switch: VM, gateway, Telegram, missed jobs, brain check, firewall/VNC | ran since mid-Dec 2026 | stub-tested (D1–D14) |
 | Daily encrypted backup + restore test | ran daily | stub-tested (B1–B10) |
 | Battery guard (MacBooks) | tested once with a simulated low battery | stub-tested (G1–G8) |
 | Update driver (Mac side) | drove one real update (2026.12.14 → .16) | stub-tested (U1–U8), guest side stubbed |
