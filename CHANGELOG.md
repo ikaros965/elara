@@ -30,6 +30,8 @@ stub-tested against fake commands. None has run on a real machine yet.
 - Guest scripts: a failed proof now rolls back; a dropped SSH session or Ctrl-C rolls back too, also during an
   assistant turn; rollback runs once; `harden-runtime-user.sh` and `harden-zram.sh` can be run again after a failure;
   `harden-fsck.sh` no longer overwrites later edits; the workspace lock no longer undoes itself when no memory is found.
+- Workspace lock: root no longer follows symlinks in the runtime user's folder (their targets outside it could lose
+  permissions or change owner).
 - Backup: leaves out cache folders by exact name only, and never inside the workspace (notes with "cache" in the name
   were skipped); a database in a cache folder no longer breaks it.
 - VNC firewall installer: Ctrl-C or a closed Terminal now rolls back too.

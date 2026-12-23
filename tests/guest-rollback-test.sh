@@ -207,6 +207,10 @@ FAKE_ISOLATION=broken go none $S --relock
 check "L8 failed --relock keeps the existing placeholders and group" bash -c "[ $rc = 1 ] && [ -e '$W/BOOTSTRAP.md' ] && grep -qx stubrt '$R/state/groups'"
 echo "do evil" > "$W/BOOTSTRAP.md"; go none $S --relock
 check "L8 --relock refuses a placeholder with content" bash -c "[ $rc = 1 ] && grep -q 'BOOTSTRAP.md is not empty' '$R/all'"
+fresh l10; ws; mkdir -m 755 "$R/victim"; ln -s "$R/victim" "$O/link"; go none $S
+check "L10 symlink directly in ~/.openclaw -> locked, its target keeps its permissions" bash -c "[ $rc = 0 ] && [ \$(stat -c %a '$R/victim') = 755 ]"
+fresh l11; ws; mkdir -m 755 "$R/victim"; ln -s "$R/victim" "$W/.openclaw"; go none $S
+check "L11 workspace/.openclaw is a symlink -> refuses, target untouched" bash -c "[ $rc = 1 ] && [ \$(stat -c %a '$R/victim') = 755 ] && [ -z \"\$(ls -A '$R/victim')\" ]"
 fi
 
 # ======================================================================================================

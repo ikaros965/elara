@@ -9,7 +9,7 @@
 # - --relock: lock again after restoring a backup. A restore makes the runtime user the owner of every file, so the
 #   lock is gone. Existing placeholders are then expected, but they must be empty.
 # Testing: the ORIGINAL ran once on the author's guest. THIS generic version is stub-tested only
-# (tests/guest-rollback-test.sh: L1-L9, fake commands; --relock is new and never ran for real).
+# (tests/guest-rollback-test.sh: L1-L11, fake commands; --relock is new and never ran for real).
 set -Eeuo pipefail
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 cd /
@@ -73,6 +73,8 @@ trap 'on_signal HUP' HUP; trap 'on_signal INT' INT; trap 'on_signal TERM' TERM
 step "1 preflight"
 stop(){ echo "  $* — stop (nothing changed)"; exit 1; }
 as_elara systemctl --user is-active --quiet $UNIT || stop "$UNIT of $U is not running"
+# The runtime user owns these paths until now: never let root follow a link they may have placed there.
+for p in "$OC" "$WS" "$WS/.openclaw" "$WS/skills"; do [ ! -L "$p" ] || stop "$p is a symlink (review it first)"; done
 for f in $LOCK_FILES; do { [ -f "$WS/$f" ] && [ ! -L "$WS/$f" ]; } || stop "$WS/$f is missing (put the workspace templates in place first, see docs/install.md)"; done
 for p in $PH_FILES $PH_DIRS; do
   [ -e "$WS/$p" ] || [ -L "$WS/$p" ] || continue
@@ -100,7 +102,7 @@ stat -c '  %U:%G %a %n' $POL $POL/openclaw-install-policy $POL/allow-installs-un
 
 step "4 admin -> group $U; state dir 710; nothing outside workspace group/other-accessible"
 usermod -aG $U $L
-find $OC -mindepth 1 -maxdepth 1 ! -name workspace -exec chmod -R go-rwx {} +
+find $OC -mindepth 1 -maxdepth 1 ! -name workspace ! -type l -exec chmod -R go-rwx {} +   # chmod -R follows links it is given by name
 chmod 710 $OC
 n=$(find $OC -path $WS -prune -o -mindepth 1 ! -type l -perm /077 -print | wc -l); echo "  group/other-accessible paths outside workspace: $n"; [ "$n" = 0 ]
 
