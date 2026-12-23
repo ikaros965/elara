@@ -47,15 +47,15 @@ tools).
 | Part | Original (author's machine) | This generic version |
 |---|---|---|
 | Watchdog: keeps the VM up, clean stop, recovers a powered-off guest | ran since mid-Dec 2026 | stub-tested (W1–W5) |
-| Dead man's switch: VM, gateway, Telegram, missed jobs, brain check, firewall/VNC | ran since mid-Dec 2026 | stub-tested (D1–D14) |
+| Dead man's switch: VM, gateway, Telegram, missed jobs, brain check, firewall/VNC | ran since mid-Dec 2026 | stub-tested (D1–D16) |
 | Daily encrypted backup + restore test | ran daily | stub-tested (B1–B10) |
 | Battery guard (MacBooks) | tested once with a simulated low battery | stub-tested (G1–G8) |
-| Update driver (Mac side) | drove one real update (2026.12.14 → .16) | stub-tested (U1–U8), guest side stubbed |
+| Update driver (Mac side) | drove one real update (2026.12.14 → .16) | stub-tested (U1–U9), guest side stubbed |
 | Hidden-input key rotation | ran on the guest | stub-tested (K1–K9) |
 | Guest update script with rollback | one real update, many re-checks | rollback and owner check stub-tested (P1–P11); its final checks mostly not |
 | pf rule closing the VM console port | ran once | stub-tested (V0–V6) |
 | Hardening: runtime user, workspace lock, fsck | each ran once | stub-tested (R1–R10, L1–L16, F1–F7) |
-| Hardening: AppArmor, zram | each ran once | rollback stub-tested (A1–A6, Z1–Z5) |
+| Hardening: AppArmor, zram | each ran once | rollback stub-tested (A1–A6, Z1–Z6) |
 | launchd installer | new | stub-tested (I1) |
 | Install guide from zero | — | **not tested**; command blocks syntax-checked, maintenance and restore blocks stub-tested (O1–O4) |
 

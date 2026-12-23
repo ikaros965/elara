@@ -12,7 +12,7 @@
 #
 # Store the alert token once (hidden prompt):  security add-generic-password -U -a "$USER" -s "$ALERT_KEYCHAIN_ITEM" -w
 # Testing: the ORIGINAL ran every 15 min on the author's Mac. THIS generic version is syntax-checked and stub-tested only
-# (tests/stub-test.sh deadman: D1-D14, fake ssh/lume/notifiers).
+# (tests/stub-test.sh deadman: D1-D16, fake ssh/lume/notifiers).
 set -uo pipefail
 # shellcheck source=../lib/common.sh
 . "$(dirname "$0")/../lib/common.sh" 2>/dev/null || . "$HOME/.local/libexec/elara/lib/common.sh"
@@ -174,26 +174,29 @@ keyexp_check
 #     open, probing pauses for 24 h (one alert per day is enough).
 FW_BIN="${FW_BIN:-/usr/libexec/ApplicationFirewall/socketfilterfw}"
 fw_check() {
-  local bad="" st ports port open="" ip probed=0 pm="$STATE_DIR/vnc_probe_open" page
+  local bad="" st lst ports port open="" unk="" ip pm="$STATE_DIR/vnc_probe_open" page
   st=$("$FW_BIN" --getglobalstate 2>/dev/null | grep -oE 'State = [0-9]+' | grep -oE '[0-9]+')
   case "$st" in 1) ;; 2) bad="firewall is in block-all mode";; *) bad="firewall is OFF";; esac
   "$FW_BIN" --getstealthmode 2>/dev/null | grep -c "stealth mode is on" >/dev/null || bad="${bad:+$bad; }stealth mode is off"
   page=999999; [ -f "$pm" ] && page=$(( $(date +%s) - $(stat -f %m "$pm") ))
-  ports=$(lsof -nP -a -c lume -iTCP -sTCP:LISTEN 2>/dev/null | awk '$9 ~ /^\*:[0-9]+$/{sub(/^\*:/,"",$9); print $9}' | sort -u)
+  lst=$(lsof -nP -a -c lume -iTCP -sTCP:LISTEN 2>&1); case "$?:$lst" in 0:*|1:) ;; *) unk=1;; esac   # "1:" = no open port; else lsof failed
+  ports=$(awk '$9 ~ /^\*:[0-9]+$/{sub(/^\*:/,"",$9); print $9}' <<<"$lst" | sort -u)
   ip=$(ipconfig getifaddr "${WIFI_IF:-en0}" 2>/dev/null)
-  if [ "$page" -lt 86400 ]; then
-    bad="${bad:+$bad; }VNC port was reachable at the last probe (probing paused 24 h)"
-  elif [ -n "$ip" ]; then
+  if [ -n "$ports" ] && [ "$page" -lt 86400 ]; then unk=1   # found open less than 24 h ago: already reported, no new probe yet
+  else
     for port in $ports; do   # every lume port that listens on all interfaces
       [ "$port" = "$ELARA_VNC_PORT" ] || bad="${bad:+$bad; }lume also listens on port $port (not covered by pf)"
+      [ -n "$ip" ] || { unk=1; continue; }
       case "$(guest "timeout 5 bash -c 'echo > /dev/tcp/$ip/$port' 2>/dev/null && echo OPEN || echo CLOSED" 2>/dev/null)" in
-        OPEN) probed=1; open="$open $port";; CLOSED) probed=1;; esac
+        OPEN) open="$open $port";; CLOSED) ;; *) unk=1;; esac
     done
-    if [ -n "$open" ]; then touch "$pm"; bad="${bad:+$bad; }lume port$open is reachable on the Mac's Wi-Fi address"
-    elif [ "$probed" = 1 ]; then rm -f "$pm"; fi
+    # Its own alert, so that no other firewall warning can hide it. No throttle: the probe itself runs once per 24 h then.
+    if [ -n "$open" ]; then touch "$pm"; fire vnc_open "lume port$open is reachable on the Mac's Wi-Fi address (tested from the VM)" 0; fi
   fi
+  # all-clear only if every check gave an answer
+  if [ -z "$open$unk" ]; then rm -f "$pm"; recover vnc_open; fi
   if [ -n "$bad" ]; then fire mac_firewall "$bad" 86400
-  elif [ "$probed" = 1 ]; then recover mac_firewall; fi
+  elif [ -z "$open$unk" ]; then recover mac_firewall; fi
 }
 if [ "${1:-}" = "--fw-now" ]; then fw_check; exit 0; fi
 fw_check

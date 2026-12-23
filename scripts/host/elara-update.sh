@@ -7,7 +7,7 @@
 #    switch and runs one brain check — always, even after a failure.
 # DRY=1: prints the mutating Mac steps, runs the guest script with DRY=1 as the admin user (no sudo, nothing changed).
 # Testing: the ORIGINAL drove one real update on the author's Mac. THIS generic version is syntax-checked and stub-tested
-# only (tests/stub-test.sh update: U1-U8, guest side stubbed).
+# only (tests/stub-test.sh update: U1-U9, guest side stubbed).
 set -uo pipefail
 # shellcheck source=../lib/common.sh
 . "$(dirname "$0")/../lib/common.sh" 2>/dev/null || . "$HOME/.local/libexec/elara/lib/common.sh"
@@ -18,7 +18,8 @@ DRY="${DRY:-0}"
 UID_=$(id -u); LA=~/Library/LaunchAgents; LUME=$LUME_BIN; HOLD=$ELARA_HOLD
 DM=${UPD_DM:-$(dirname "$0")/elara-deadman.sh}; GUEST=$(cd "$(dirname "$0")/../guest" 2>/dev/null && pwd)/elara-update-guest.sh
 VM=$ELARA_VM; SH=$ELARA_SSH_HOST; RU=$ELARA_RUNTIME_USER
-UPD_LIMIT=${UPD_LIMIT:-7200}   # seconds for the whole guest part, including your answers. A cut-off counts as a dropped session: the VM rolls back
+# No time limit on the guest part: it waits for your answers. Keepalives end it if the VM is silent for 5 minutes.
+ALIVE=(-o ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=10)
 TS=$(date +%Y%m%d-%H%M)
 run(){ if [ "$DRY" = 1 ]; then echo "  [dry] $*"; else "$@"; fi; }
 say(){ echo; echo "== $*"; }
@@ -72,8 +73,8 @@ echo "  md5 Mac:   $m1"; echo "  md5 guest: $m2"
 [ -n "$m1" ] && [ "$m1" = "$m2" ] || { echo "  md5 MISMATCH — aborting"; exit 1; }
 
 say "run guest update (sudo password, release notes, then type yes)"
-if [ "$DRY" = 1 ]; then elara_limit "$UPD_LIMIT" ssh -t "$SH" "DRY=1 FAIL_AT=${FAIL_AT:-} bash ~/elara-update-guest.sh $VER"; rc=$?   # FAIL_AT: dry-run test hook only
-else elara_limit "$UPD_LIMIT" ssh -t "$SH" "sudo /usr/bin/bash ~/elara-update-guest.sh $VER"; rc=$?; fi
-if [ "$rc" = 142 ]; then stty sane 2>/dev/null; bash "$DM" --notify "Elara update to $VER timed out after $UPD_LIMIT s; the VM rolls back by itself. Check it."; fi
+if [ "$DRY" = 1 ]; then ssh "${ALIVE[@]}" -t "$SH" "DRY=1 FAIL_AT=${FAIL_AT:-} bash ~/elara-update-guest.sh $VER"; rc=$?   # FAIL_AT: dry-run test hook only
+else ssh "${ALIVE[@]}" -t "$SH" "sudo /usr/bin/bash ~/elara-update-guest.sh $VER"; rc=$?; fi
+if [ "$rc" = 255 ]; then stty sane 2>/dev/null; bash "$DM" --notify "Elara update to $VER lost the connection to the VM. If the install had started, the VM rolls back by itself. Check it."; fi
 echo; echo "guest script exit code: $rc ($([ $rc = 0 ] && echo success || echo 'FAILED/aborted — see output above; rollback runs automatically inside'))"
 exit $rc

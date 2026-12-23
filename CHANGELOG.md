@@ -37,8 +37,12 @@ stub-tested against fake commands. None has run on a real machine yet.
 - Backup: leaves out cache folders by exact name only, and never inside the workspace (notes with "cache" in the name
   were skipped); a database in a cache folder no longer breaks it.
 - VNC firewall installer: Ctrl-C or a closed Terminal now rolls back too.
-- Every call from the Mac to the VM has a hard time limit. A VM that stops answering now causes an alert instead of
+- Every unattended call from the Mac to the VM has a hard time limit. A VM that stops answering now causes an alert instead of
   silencing the dead man's switch and the backups.
+- Update: no time limit while it waits for your answers; SSH keepalives notice a dead VM and cause an alert.
+- Dead man's switch: a reachable VNC port has its own alert, so another firewall warning can't hide it. Firewall warnings
+  clear once the firewall is fine and no Lume port is open, but not if a check couldn't run.
+- zram: the size check compares with the size the script asks for, so it also works on small VMs.
 - Dead man's switch: `lume ls` has a time limit too; a hanging Lume causes its own alert.
 - Backup: only `--new-key` creates the backup key, and it never replaces one. A missing key stops the backup and alerts.
 - Dead man's switch: checks every open Lume port, not just the first; VM recoveries during the quiet time are counted in

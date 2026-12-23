@@ -325,14 +325,17 @@ fi
 # ======================================================================================================
 if want zram; then echo "== harden-zram (rollback only)"
 S=harden-zram.sh
-zr_fresh(){ fresh "$1"; echo 60 > "$R/proc/sys/vm/swappiness"; echo 3 > "$R/proc/sys/vm/page-cluster"; }
+zr_fresh(){ fresh "$1"; echo 60 > "$R/proc/sys/vm/swappiness"; echo 3 > "$R/proc/sys/vm/page-cluster"; echo "MemTotal: ${2:-0} kB" > "$R/proc/meminfo"; }   # zr_fresh <name> [RAM in kB]
+zr_ok(){ echo 100 > "$R/proc/sys/vm/swappiness"; echo 0 > "$R/proc/sys/vm/page-cluster"; }   # as if sysctl had set them
 zclean(){ [ ! -e "$R/etc/systemd/zram-generator.conf" ] && [ ! -e "$R/etc/sysctl.d/99-zram.conf" ] && grep -q 'apt-get remove' "$LOG" && grep -q 'modprobe -r zram' "$LOG"; }
 zr_fresh z1; go none $S
 check "Z1 failed proof -> rc 1, undone, one rollback" bash -c "[ $rc = 1 ] && [ \$(grep -c '!! rollback done' '$R/all') = 1 ] && $(declare -f zclean); R='$R' LOG='$LOG' zclean"
-zr_fresh z4; FAKE_ALG=zstd go none $S
+zr_fresh z4 2967796; zr_ok; FAKE_ALG=zstd FAKE_SIZE=600000000 go none $S
 check "Z4 swap smaller than expected -> counts as failed, undone" bash -c "[ $rc = 1 ] && $(declare -f zclean); R='$R' LOG='$LOG' zclean"
-zr_fresh z5; FAKE_ALG=zstd FAKE_SIZE=600000000 go none $S
+zr_fresh z5 2967796; FAKE_ALG=zstd FAKE_SIZE=759693312 go none $S
 check "Z5 swappiness not applied -> counts as failed, undone" bash -c "[ $rc = 1 ] && $(declare -f zclean); R='$R' LOG='$LOG' zclean"
+for v in "2:2015232:515899392" "3:2967796:759693312" "8:8142848:805306368"; do IFS=: read -r gb kb sz <<< "$v"
+  zr_fresh "z6-$gb" "$kb"; zr_ok; FAKE_ALG=zstd FAKE_SIZE=$sz go none $S; check "Z6 $gb GB VM, the size the script asked for -> succeeds" [ "$rc" = 0 ]; done
 zr_fresh z2; FAKE_HANG="apt-get install" go hangup $S; check "Z2 dropped session during apt-get -> undone" zclean
 zr_fresh z3; FAKE_HANG="apt-get install" go ctrlc $S; check "Z3 Ctrl-C during apt-get -> undone" zclean
 fi

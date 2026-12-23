@@ -63,6 +63,7 @@ esac
 EOF
 mk ssh <<'EOF'
 #!/bin/bash
+echo "$*" >> "$(dirname "$STUBLOG")/sshargs"
 args=(); while [ $# -gt 0 ]; do case "$1" in -o) shift 2;; -t|-q) shift;; *) args+=("$1"); shift;; esac; done
 cmd="${args[*]:1}"
 echo "ssh $cmd" >> "$STUBLOG"
@@ -74,11 +75,11 @@ case "$cmd" in
   *"channels status"*) echo "- Telegram default: enabled, configured, ${FAKE_TG:-running, connected}, transport:${FAKE_TG_AGE:-just now}, mode:polling";;
   *"cron list"*) [ "${FAKE_HB_ROW:-}" = none ] || echo "${FAKE_HB_ROW:-id1 heartbeat cron 0 */6 * * * in 2h ${FAKE_HB_AGO:-30m ago} ok}";;
   *"/proc/uptime"*) echo 99999;;
-  *"/dev/tcp"*) echo "${FAKE_TCP:-CLOSED}";;
+  *"/dev/tcp"*) [ "${FAKE_TCP:-}" != none ] || exit 255; echo "${FAKE_TCP:-CLOSED}";;
   *"bash -s -- "*) cat >/dev/null; case "${FAKE_BRAIN:-ok}" in ok) echo "ok;googleai/gemini;0;1200;";; fb) echo "ok;zai/glm;1;3000;";; *) echo "fail;?;0;;status=error";; esac;;
   *"bash -s"*) HOME="$FAKE_RH" bash -s;;
   *"md5sum ~/elara-update-guest.sh"*) if [ -n "${FAKE_MD5:-}" ]; then echo "$FAKE_MD5  x"; else echo "$(md5 -q "$FAKE_GUESTHOME/elara-update-guest.sh")  x"; fi;;
-  *"elara-update-guest.sh 20"*) echo "[stub guest] $cmd"; exit "${FAKE_GUEST_RC:-0}";;
+  *"elara-update-guest.sh 20"*) sleep "${FAKE_SLOW:-0}"; echo "[stub guest] $cmd"; exit "${FAKE_GUEST_RC:-0}";;
   *elara-update.lock*) n=$(cat "$T_LOCK" 2>/dev/null || echo 0); [ "$n" = 0 ] && { echo "guest finished" >> "$NOTIFYLOG"; exit 0; }; echo $((n-1)) > "$T_LOCK"; exit 1;;
   *) exit 0;;
 esac
@@ -106,6 +107,7 @@ exit 0
 EOF
 mk lsof <<'EOF'
 #!/bin/bash
+case "${FAKE_LSOF:-}" in noports) exit 1;; broken) echo "lsof: can't run" >&2; exit 1;; esac
 echo "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME"; [ -z "${FAKE_API_OPEN:-}" ] || echo "lume 1 u 9u IPv4 0 0t0 TCP *:7777 (LISTEN)"; echo "lume 1 u 9u IPv4 0 0t0 TCP *:${FAKE_VNC_LISTEN:-59905} (LISTEN)"
 EOF
 mk ipconfig <<'EOF'
@@ -245,8 +247,25 @@ check "D5 fallback answered -> brain_fallback warning" has "$NOTIFYLOG" "brain_f
 reset_logs; FAKE_BRAIN=fail bash "$D" --brain-now > /dev/null 2>&1
 check "D5 no valid reply -> brain_fail alert" has "$NOTIFYLOG" "brain_fail"
 reset_logs; FAKE_TCP=OPEN bash "$D" --fw-now > /dev/null 2>&1
-check "D6 VNC port reachable from the VM -> firewall alert" has "$NOTIFYLOG" "reachable on the Mac"
-rm -f "$T/state/vnc_probe_open" "$T/state/alert_mac_firewall"
+check "D6 VNC port reachable from the VM -> its own alert" has "$NOTIFYLOG" "ALERT \[vnc_open\].*reachable on the Mac"
+rm -f "$T/state/vnc_probe_open" "$T/state"/alert_*
+reset_logs; FAKE_API_OPEN=1 bash "$D" --fw-now > /dev/null 2>&1; FAKE_API_OPEN=1 FAKE_TCP=OPEN bash "$D" --fw-now > /dev/null 2>&1
+check "D15 a port opens after another firewall warning -> alert at once" bash -c "grep -q 'not covered by pf' '$NOTIFYLOG' && grep -q 'TG: .*reachable on the Mac' '$NOTIFYLOG'"
+reset_logs; FAKE_TCP=OPEN bash "$D" --fw-now > /dev/null 2>&1
+check "D15 no second probe and no repeat within 24 h, nothing cleared" bash -c "! grep -q /dev/tcp '$STUBLOG' && [ ! -s '$NOTIFYLOG' ]"
+touch -t 202001010000 "$T/state/vnc_probe_open"; reset_logs; FAKE_TCP=OPEN bash "$D" --fw-now > /dev/null 2>&1
+check "D15 still open at the next daily probe -> alert again" has "$NOTIFYLOG" "reachable on the Mac"
+touch -t 202001010000 "$T/state/vnc_probe_open"; reset_logs; bash "$D" --fw-now > /dev/null 2>&1
+check "D15 closed at the next probe -> recovered" has "$NOTIFYLOG" "recovered \[vnc_open\]"
+rm -f "$T/state/vnc_probe_open"
+fwold(){ date +%s > "$T/state/alert_mac_firewall"; date +%s > "$T/state/alert_vnc_open"; reset_logs; }   # both warnings are active
+fwold; FAKE_LSOF=noports bash "$D" --fw-now > /dev/null 2>&1
+check "D16 firewall fine, no open lume port -> both warnings cleared" bash -c "grep -q 'recovered \[mac_firewall\]' '$NOTIFYLOG' && grep -q 'recovered \[vnc_open\]' '$NOTIFYLOG'"
+fwold; FAKE_LSOF=broken bash "$D" --fw-now > /dev/null 2>&1
+check "D16 the port list could not be read -> nothing cleared" [ ! -s "$NOTIFYLOG" ]
+fwold; FAKE_TCP=none bash "$D" --fw-now > /dev/null 2>&1
+check "D16 the probe could not run -> nothing cleared" [ ! -s "$NOTIFYLOG" ]
+rm -f "$T/state"/alert_*
 reset_logs; FAKE_VNC_LISTEN=61234 bash "$D" --fw-now > /dev/null 2>&1
 check "D6 lume on a random VNC port -> alert" has "$NOTIFYLOG" "port 61234 (not covered by pf)"
 rm -f "$T/state/alert_mac_firewall"
@@ -374,8 +393,12 @@ reset_logs; echo 2026.12.17 | DRY=1 UPD_DM=$B/fake-dm-644 bash "$U" 2026.12.17 >
 check "U6 brain check runs even if the dead man's switch is not executable" has "$NOTIFYLOG" "DM --brain-now"
 export T_LOCK=$T/lockcount; echo 1 > "$T_LOCK"; reset_logs; echo 2026.12.17 | FAKE_GUEST_RC=255 bash "$U" 2026.12.17 > "$T/up.log" 2>&1
 check "U7 connection lost, guest still rolling back -> alerts and brain check wait for it" bash -c "grep -E 'guest finished|--brain-now' '$NOTIFYLOG' | head -1 | grep -q 'guest finished'"
-reset_logs; t0=$SECONDS; echo 2026.12.17 | FAKE_STALL="elara-update-guest.sh 20" UPD_LIMIT=2 bash "$U" 2026.12.17 > "$T/up.log" 2>&1; rc=$?; dt=$((SECONDS-t0))
-check "U8 the update never returns -> cut off, alert, alerts back on" bash -c "[ $rc = 142 ] && [ $dt -lt 25 ] && grep -q 'DM --notify .*timed out' '$NOTIFYLOG' && grep -q 'launchctl bootstrap gui/.*/ai.elara.deadman.plist' '$STUBLOG'"
+reset_logs; mkdir -p "$T/mix"; mute_on; printf '#!/bin/bash\ncase "$*" in *"elara-update-guest.sh 20"*) exec "%s/mute/ssh" -o ConnectTimeout=2 "$@";; esac; exec "%s/ssh" "$@"\n' "$T" "$B" > "$T/mix/ssh"; chmod +x "$T/mix/ssh"
+t0=$SECONDS; echo 2026.12.17 | PATH="$T/mix:$PATH" UPD_LIMIT=30 bash "$U" 2026.12.17 > "$T/up.log" 2>&1; rc=$?; dt=$((SECONDS-t0)); mute_off
+check "U8 the VM accepts the connection but never answers (real ssh) -> ends, alert, alerts back on" bash -c "[ $rc = 255 ] && [ $dt -lt 25 ] && grep -q 'DM --notify .*lost the connection' '$NOTIFYLOG' && grep -q 'launchctl bootstrap gui/.*/ai.elara.deadman.plist' '$STUBLOG'"
+reset_logs; echo 2026.12.17 | FAKE_SLOW=5 UPD_LIMIT=2 bash "$U" 2026.12.17 > "$T/up.log" 2>&1; rc=$?
+check "U9 a very late yes -> never cut off, the update finishes" bash -c "[ $rc = 0 ] && grep -q 'stub guest' '$T/up.log' && ! grep -q 'DM --notify' '$NOTIFYLOG'"
+check "U9 keepalives notice a dead VM instead" bash -c "grep -qE 'ServerAliveInterval=[0-9]+ .*ServerAliveCountMax=[0-9]+ .*elara-update-guest.sh 20' '$T/sshargs'"
 check "U6 host scripts are committed as executable" bash -c "cd '$REPO' && [ -z \"\$(find scripts/host -name '*.sh' ! -perm -100)\" ]"
 unset UPD_DM
 fi

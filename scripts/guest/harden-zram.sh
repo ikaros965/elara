@@ -5,7 +5,7 @@
 # - No reboot, no gateway restart. Prints no secrets.
 # - Any error, Ctrl-C or dropped session => rollback once (swap off, package removed if we installed it, files removed, old sysctl values back).
 # Testing: the ORIGINAL ran once on the author's guest. THIS generic version is syntax-checked;
-# only its rollback is stub-tested (tests/guest-rollback-test.sh: Z1-Z5).
+# only its rollback is stub-tested (tests/guest-rollback-test.sh: Z1-Z6).
 set -Eeuo pipefail
 PATH=/usr/sbin:/usr/bin:/bin   # nothing from /usr/local: root must not run what the assistant may have put there
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
@@ -103,8 +103,9 @@ alg=$(zramctl --noheadings --output ALGORITHM /dev/zram0 | tr -d ' ')
 size=$(zramctl --noheadings --bytes --output DISKSIZE /dev/zram0 | tr -d ' ')
 echo "  algorithm=$alg disksize=$((size/1024/1024)) MB"
 [ "$alg" = zstd ]
-[ "$size" -ge $((512*1024*1024)) ]
-[ "$size" -le $((1024*1024*1024)) ]
+want=$(( $(awk '/^MemTotal:/{print $2}' /proc/meminfo) / 4 * 1024 )); [ "$want" -le $((768*1024*1024)) ] || want=$((768*1024*1024))   # as in step 4
+[ "$size" -ge $((want - 1024*1024)) ]   # 1 MB for rounding
+[ "$size" -le $((want + 1024*1024)) ]
 echo "  swappiness=$(cat /proc/sys/vm/swappiness) page-cluster=$(cat /proc/sys/vm/page-cluster)"
 [ "$(cat /proc/sys/vm/swappiness)" = 100 ]
 [ "$(cat /proc/sys/vm/page-cluster)" = 0 ]
