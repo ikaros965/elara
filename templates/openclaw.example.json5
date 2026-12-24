@@ -29,7 +29,7 @@
     profile: "full",
     // Allowlist of real tools. Check what a fresh session actually gets (docs/operations.md, "effective tools").
     allow: ["read", "ls", "write", "edit", "memory_get", "memory_search", "web_search", "web_fetch",
-            "view_image", "browser", "tts"],
+            "view_image", "browser"],                    // no "tts": see docs/lessons.md ("Voice replies")
     deny: ["exec", "process", "apply_patch"],
     fs: { workspaceOnly: true },                              // file tools can't leave the workspace
     media: {
@@ -56,7 +56,7 @@
     auto: "inbound",                                         // voice reply only to a voice note
     persona: "assistant-en",
     personas: { "assistant-en": { provider: "microsoft", providers: { microsoft: { speakerVoice: "en-US-AvaNeural" } } } },
-    modelOverrides: { enabled: false },                      // see docs/lessons.md ("voice tags")
+    modelOverrides: { enabled: false },                      // see docs/lessons.md ("Voice replies")
   },
 
   browser: { executablePath: "/opt/ms-playwright/chromium_headless_shell-<build>/chrome-headless-shell-linux-arm64/chrome-headless-shell" },

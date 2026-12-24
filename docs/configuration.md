@@ -21,7 +21,8 @@ without `--dry-run`. Patches validate before they write, and many changes apply 
   short maintenance window.
 - `update.checkOnStart: false`, `update.auto.enabled: false`: no unattended updates.
 - `agents.defaults.skills`: an explicit skill list, so an update can't enable new skills.
-- `tts.auto: "inbound"` and `tts.modelOverrides.enabled: false`: see lessons.md ("voice tags").
+- `tts.auto: "inbound"` and `tts.modelOverrides.enabled: false`: see lessons.md ("Voice replies"). Leave the `tts` tool out of
+  `tools.allow`: together with automatic TTS it gives two voice notes.
 - Provider timeouts (`models.providers.<id>.timeoutSeconds`): bound hangs per provider; see lessons.md.
 
 ## Keys as SecretRefs

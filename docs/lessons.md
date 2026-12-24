@@ -55,8 +55,11 @@ Each one cost at least an hour to find. Versions matter: OpenClaw 2026.12.14–1
 21. **Check who owns `/usr/local`.** The official Node.js archive stores uid 1001. Unpacked as root before the runtime
     user existed, it later "belonged" to that user (also uid 1001), who could have replaced programs that root runs.
 
-## Voice tags
+## Voice replies
 22. **A model can break voice replies with a malformed tag.** With TTS directives enabled, a model wrote
     `[[tts:voice-name]]reply[[/tts:voice-name]]`. A tag body without `=` is treated as "speak this text", so only the
     voice name was spoken (too short, skipped silently) and shown. Fix: `tts.modelOverrides.enabled=false` (the
     prompt stops advertising tags) and one plain line in the rules: "write voice replies as plain text".
+23. **Automatic TTS plus a `tts` tool gives two voice notes.** With `tts.auto: "inbound"`, OpenClaw speaks the reply to
+    a voice note. If the model also calls the `tts` tool, the same text is sent twice, and a rule in the prompt didn't
+    stop a light model. Fix: leave `tts` out of `tools.allow`. For speech from text, type `/tts audio <text>`.
