@@ -41,21 +41,27 @@ More in [docs/architecture.md](docs/architecture.md).
 **Read this carefully.** The scripts here are generic rewrites of scripts that ran on the author's Mac and its VM.
 The **originals** ran on that one machine, from mid-December 2026. **These generic versions have not run on a real
 machine yet:** they are syntax-checked, checked with ShellCheck, and some are tested against fake commands and fake
-data (`tests/stub-test.sh`, 64 checks, macOS).
+data (`tests/stub-test.sh`, macOS; `tests/guest-rollback-test.sh`, the guest scripts' rollback, needs bash 5 and GNU
+tools).
+
+The Mac tests pass on the author's Mac (Apple Silicon) but **haven't run on GitHub's Macs yet**: those were often not
+available, so these tests are a separate weekly workflow and not part of the pull request checks. If you change a Mac
+script, run them on your Mac and say so in the pull request (see CONTRIBUTING.md).
 
 | Part | Original (author's machine) | This generic version |
 |---|---|---|
 | Watchdog: keeps the VM up, clean stop, recovers a powered-off guest | ran since mid-Dec 2026 | stub-tested (W1–W5) |
-| Dead man's switch: VM, gateway, Telegram, missed jobs, brain check, firewall/VNC | ran since mid-Dec 2026 | stub-tested (D1–D10) |
-| Daily encrypted backup + restore test | ran daily | stub-tested (B1–B6) |
-| Battery guard (MacBooks) | tested once with a simulated low battery | stub-tested (G1–G7) |
-| Update driver (Mac side) | drove one real update (2026.12.14 → .16) | stub-tested (U1–U5), guest side stubbed |
-| Hidden-input key rotation | ran on the guest | stub-tested (K1–K8) |
-| Guest update script with rollback | one real update, many re-checks | syntax-checked only |
-| pf rule closing the VM console port | ran once | syntax-checked only |
-| Hardening scripts (runtime user, workspace lock, AppArmor, zram, fsck) | each ran once | syntax-checked only |
-| launchd installer | new | `--dry-run` only |
-| Install guide from zero | — | **not tested** |
+| Dead man's switch: VM, gateway, Telegram, missed jobs, brain check, firewall/VNC | ran since mid-Dec 2026 | stub-tested (D1–D16) |
+| Daily encrypted backup + restore test | ran daily | stub-tested (B1–B10) |
+| Battery guard (MacBooks) | tested once with a simulated low battery | stub-tested (G1–G8) |
+| Update driver (Mac side) | drove one real update (2026.12.14 → .16) | stub-tested (U1–U9), guest side stubbed |
+| Hidden-input key rotation | ran on the guest | stub-tested (K1–K9) |
+| Guest update script with rollback | one real update, many re-checks | rollback and owner check stub-tested (P1–P11); its final checks mostly not |
+| pf rule closing the VM console port | ran once | stub-tested (V0–V6) |
+| Hardening: runtime user, workspace lock, fsck | each ran once | stub-tested (R1–R10, L1–L16, F1–F7) |
+| Hardening: AppArmor, zram | each ran once | rollback stub-tested (A1–A6, Z1–Z7) |
+| launchd installer | new | stub-tested (I1) |
+| Install guide from zero | — | **not tested**; command blocks syntax-checked, maintenance and restore blocks stub-tested (O1–O4) |
 
 Every script header says the same for that script.
 

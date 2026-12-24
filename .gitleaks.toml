@@ -1,0 +1,29 @@
+# gitleaks config: the default rules plus a few provider formats used by this template.
+title = "elara gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "nvidia-api-key"
+description = "NVIDIA API key"
+regex = '''nvapi-[A-Za-z0-9_\-]{40,}'''
+
+[[rules]]
+id = "tavily-api-key"
+description = "Tavily API key"
+regex = '''tvly-[A-Za-z0-9_\-]{20,}'''
+
+[[rules]]
+id = "groq-api-key"
+description = "Groq API key"
+regex = '''gsk_[A-Za-z0-9]{40,}'''
+
+[[rules]]
+id = "telegram-bot-token"
+description = "Telegram bot token"
+regex = '''\b[0-9]{8,10}:[A-Za-z0-9_\-]{35}\b'''
+
+[allowlist]
+description = "placeholders in templates and docs"
+regexes = ['''<[A-Z_ ]+>''', '''\{\{[A-Z_ ,.:"()-]+\}\}''']

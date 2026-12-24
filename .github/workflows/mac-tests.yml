@@ -1,0 +1,19 @@
+name: mac-tests
+# Weekly and by hand only (Actions tab, "Run workflow"), not on pull requests or pushes: GitHub's hosted Macs, arm64 and
+# Intel, were often not available, and a waiting job would hold up every pull request. So run these tests on your own Mac
+# when you change a Mac script (see CONTRIBUTING.md). They use fake commands and fake data, so the processor type
+# doesn't matter. Both triggers work only once this file is on the default branch.
+on:
+  schedule:
+    - cron: "17 3 * * 1"   # Mondays 03:17 UTC
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  stub-tests:
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: stub tests (fake commands, fake data)
+        run: bash tests/stub-test.sh

@@ -1,0 +1,40 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  shellcheck:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: syntax
+        run: for f in scripts/host/*.sh scripts/guest/*.sh scripts/lib/common.sh; do bash -n "$f"; done
+      - name: python helpers compile
+        run: python3 -m py_compile scripts/guest/elara-secrets.py && python3 -c "import ast,sys; ast.parse(open('scripts/guest/openclaw-install-policy').read())"
+      - name: shellcheck (errors fail the build)
+        run: shellcheck -x -S error scripts/host/*.sh scripts/guest/*.sh scripts/lib/common.sh
+      - name: shellcheck (warnings, report only)
+        run: shellcheck -x -S warning scripts/host/*.sh scripts/guest/*.sh scripts/lib/common.sh || true
+      - name: pipefail behaviour test
+        run: bash tests/test-pipefail.sh
+      - name: guest rollback tests (fake commands in a fake root folder)
+        run: bash tests/guest-rollback-test.sh
+  secret-scan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: install gitleaks (pinned, checksum-verified)
+        env:
+          GL_VERSION: "8.30.1"
+        run: |
+          curl -sSLO "https://github.com/gitleaks/gitleaks/releases/download/v${GL_VERSION}/gitleaks_${GL_VERSION}_linux_x64.tar.gz"
+          curl -sSLO "https://github.com/gitleaks/gitleaks/releases/download/v${GL_VERSION}/gitleaks_${GL_VERSION}_checksums.txt"
+          grep "gitleaks_${GL_VERSION}_linux_x64.tar.gz" "gitleaks_${GL_VERSION}_checksums.txt" | sha256sum -c -
+          tar -xzf "gitleaks_${GL_VERSION}_linux_x64.tar.gz" gitleaks
+      - name: gitleaks (full history)
+        run: ./gitleaks git . --config .gitleaks.toml --redact --verbose

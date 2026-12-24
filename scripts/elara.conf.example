@@ -1,0 +1,41 @@
+# elara.conf — the ONE settings file for every script in scripts/.
+# Copy it to ~/.config/elara/elara.conf on the Mac (chmod 600) and edit the values.
+# The guest scripts read the same file: copy it into the guest as /etc/elara/elara.conf (root-owned, 644).
+# No secrets belong here. Keys and tokens live in the guest's secrets file (see docs/configuration.md);
+# the alert-bot token lives in the macOS Keychain.
+# A script looks for the file at $ELARA_CONF, then ~/.config/elara/elara.conf, then /etc/elara/elara.conf.
+
+# --- VM (Mac side) -------------------------------------------------------------
+ELARA_VM="elara-linux"                 # Lume VM name
+ELARA_SSH_HOST="elara-linux"           # SSH alias for the guest admin user (~/.ssh/config)
+LUME_BIN="$HOME/.local/bin/lume"       # lume CLI
+LUME_API_PORT="7777"                   # lume serve (loopback)
+ELARA_VNC_PORT="5905"                  # fixed VM console port; pf allows it on loopback only
+WIFI_IF="en0"                          # Mac interface used by the VNC reachability probe
+
+# --- Mac paths -----------------------------------------------------------------
+ELARA_HOLD="$HOME/.elara-vm-hold"      # while this file exists the watchdog keeps the VM down
+ELARA_STATE_DIR="$HOME/.elara/state"   # watchdog + dead-man state
+ELARA_LOG_DIR="$HOME/Library/Logs"
+ELARA_LIBEXEC="$HOME/.local/libexec/elara"   # where install-launchd.sh copies the host scripts
+ELARA_BACKUP_DIR="$HOME/.elara-backups"
+ELARA_BACKUP_KEY="$HOME/.config/elara/backup.key"   # created once with elara-backup.sh --new-key; keep a copy in a password manager
+ELARA_BACKUP_KEEP="7"
+
+# --- Alerts (dead man's switch) ------------------------------------------------
+ALERT_KEYCHAIN_ITEM="elara-alert-bot"  # Keychain item holding a SEPARATE alert bot's token
+ALERT_CHAT_ID=""                       # your Telegram numeric user id (keep it out of any repo)
+HEARTBEAT_CRON_NAME="heartbeat"        # a frequent, silent OpenClaw cron job used as a liveness signal
+HEARTBEAT_OVERDUE_MIN="420"
+STALE_TRANSPORT_MIN="20"
+KEY_EXPIRY=""                          # e.g. "nvidia:2027-06-30 googleai:none" (names + dates only)
+LUME_CDHASH=""                         # optional: lume code-signature hash, to notice lume updates
+
+# --- Guest ---------------------------------------------------------------------
+ELARA_ADMIN_USER="admin"               # guest admin (has sudo with a password)
+ELARA_RUNTIME_USER="elara"             # runs the OpenClaw gateway: no sudo, no login, no SSH
+ELARA_GATEWAY_PORT="18789"
+ELARA_POLICY_DIR="/opt/openclaw-policy"      # install-policy script + maintenance-window file
+ELARA_PLAYWRIGHT_DIR="/opt/ms-playwright"    # root-owned copy of OpenClaw's headless Chromium
+ELARA_GUEST_BACKUPS="/home/admin/elara-backups"   # guest-side backups made by the hardening/update scripts
+ELARA_UPDATE_PLUGINS=""                # pinned plugins to reinstall on update, e.g. "tavily:@openclaw/tavily-plugin"
