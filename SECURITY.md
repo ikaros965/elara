@@ -14,7 +14,7 @@ Useful in a report: what's affected (script, doc, template), how to reproduce it
   their own projects. If such a bug affects this template's advice, tell us too, so we can update the docs.
 
 ## Supported versions
-Only the latest release (currently 0.1.x) gets fixes.
+There is no release yet. Fixes go into the `main` branch only.
 
 ## If you leaked a key using this template
 Rotate it at the provider right away (docs/operations.md, "Rotating a key"), then remove it from your history.

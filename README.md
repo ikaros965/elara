@@ -72,7 +72,8 @@ Every script header says the same for that script.
   data. Details per provider in [docs/providers.md](docs/providers.md).
 - Prompt injection isn't solved; the hardening limits the damage, it doesn't prevent it.
 - No start before login when FileVault is on. macOS restarts stop the VM uncleanly (the guest repairs itself).
-- Tested on one Mac, one macOS version, one OpenClaw version. Expect to adapt.
+- Only the author's original setup was tested, on one Mac with one macOS version; this generic version hasn't run on a
+  real machine yet. Expect to adapt.
 - Full list: [docs/security-model.md](docs/security-model.md#known-limits-be-honest-with-yourself).
 
 ## Get started
