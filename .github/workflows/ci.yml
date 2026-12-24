@@ -1,14 +1,15 @@
 name: ci
 on:
-  push:
   pull_request:
+  push:
+    branches: [main]
 permissions:
   contents: read
 jobs:
   shellcheck:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: syntax
         run: for f in scripts/host/*.sh scripts/guest/*.sh scripts/lib/common.sh; do bash -n "$f"; done
       - name: python helpers compile
@@ -22,15 +23,18 @@ jobs:
       - name: guest rollback tests (fake commands in a fake root folder)
         run: bash tests/guest-rollback-test.sh
   stub-tests:
-    runs-on: macos-latest
+    # Intel, because GitHub's arm64 Mac runners were unavailable: the job was never picked up. The tests use fake
+    # commands and fake data, so the processor type doesn't matter.
+    runs-on: macos-26-intel
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: stub tests (fake commands, fake data)
         run: bash tests/stub-test.sh
   secret-scan:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: install gitleaks (pinned, checksum-verified)
