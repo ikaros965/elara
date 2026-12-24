@@ -25,6 +25,9 @@ stub-tested against fake commands. None has run on a real machine yet.
   They pass on the author's Mac but haven't run on GitHub's Macs yet.
 - Tests for the guest scripts' rollback (`tests/guest-rollback-test.sh`): failed check, dropped SSH session, Ctrl-C
   and a second run after a failure.
+- Tests no longer depend on the machine they run on: `/dev/zram0`, running processes, the boot time and the console port
+  are faked too, and a real system path left in a guest script stops its test. A failed test prints the script's last
+  lines. (The zram tests failed on GitHub runners that use zram themselves.)
 - `harden-lock-workspace.sh --relock`, to lock the workspace again after restoring a backup.
 - Docs: `lume run --vnc disabled` (Lume 0.6.0+) as the better option, not tested by us.
 - The runtime-user script gives system files that the assistant would own back to root, or stops; the update script

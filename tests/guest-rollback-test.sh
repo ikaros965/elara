@@ -16,7 +16,8 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d "${TMPDIR:-/tmp}/elara-guest.XXXXXX"); T=$(cd "$T" && pwd -P); [ -n "${KEEP_TMP:-}" ] || trap 'rm -rf "$T"' EXIT
 ONLY=${1:-all}; want(){ [ "$ONLY" = all ] || [ "$ONLY" = "$1" ]; }
 PASS=0; FAIL=0
-check(){ local d=$1; shift; if "$@" 2>/dev/null; then PASS=$((PASS+1)); echo "  PASS $d"; else FAIL=$((FAIL+1)); echo "  FAIL $d"; fi; }
+check(){ local d=$1; shift; if "$@" 2>/dev/null; then PASS=$((PASS+1)); echo "  PASS $d"; else FAIL=$((FAIL+1)); echo "  FAIL $d"; why; fi; }
+why(){ [ ! -s "${R:-}/all" ] || { echo "    last lines of the script's output:"; tail -n 15 "$R/all" | tr -d '\r' | sed 's/^/    | /'; }; }
 has(){ grep -q -- "$2" "$1" 2>/dev/null; }
 hasnt(){ ! grep -q -- "$2" "$1" 2>/dev/null; }
 count(){ [ "$(grep -c -- "$2" "$1" 2>/dev/null)" = "$3" ]; }
@@ -26,7 +27,7 @@ ME=$(id -un); BASH5=$BASH; export REALPATH=$PATH
 # ---------- a fresh fake root ----------
 fresh(){
   R=$T/$1; rm -rf "$R"; B=$R/usr/local/bin; export R B
-  mkdir -p "$B" "$R"/{etc/elara,etc/sudoers.d,etc/ssh/sshd_config.d,etc/systemd,etc/sysctl.d,etc/apparmor.d,etc/default,home/admin,opt,run,root,tmp,var/log,boot/grub,proc/sys/vm,sys/kernel/security/apparmor,state}
+  mkdir -p "$B" "$R"/{etc/elara,etc/sudoers.d,etc/ssh/sshd_config.d,etc/systemd,etc/sysctl.d,etc/apparmor.d,etc/default,home/admin,opt,run,root,tmp,var/log,boot/grub,proc/sys/vm,sys/kernel/security/apparmor,dev,state}
   export LOG=$R/state/calls.log MARK=$R/state/hanging; : > "$LOG"; echo "admin" > "$R/state/users"; echo "admin" > "$R/state/groups"
   cat > "$R/etc/elara/elara.conf" <<CONF
 ELARA_ADMIN_USER="$ME"
@@ -41,9 +42,12 @@ CONF
 }
 # Copy a guest script with its absolute paths pointed into the fake root (one pass, so nothing is rewritten twice).
 port(){
-  mkdir -p "$R/home/admin/s"
-  sed -E "s@(^|[^A-Za-z0-9_.}/])/(etc|home|opt|run|root|usr/local|var/log|boot/grub|proc|sys|tmp)(/|[^A-Za-z0-9_-]|\$)@\1$R/\2\3@g; s@PATH=/usr/sbin:/usr/bin:/bin@PATH=$B:$REALPATH@g; s@:/usr/bin:/bin@:$REALPATH@g" \
-    "$REPO/scripts/guest/$1" > "$R/home/admin/s/$1"
+  local c; mkdir -p "$R/home/admin/s"
+  c=$(sed -E "s@(^|[^A-Za-z0-9_.}/])/(etc|home|opt|run|root|usr/local|var/log|boot/grub|proc|sys|tmp|dev/zram0)(/|[^A-Za-z0-9_-]|\$)@\1$R/\2\3@g" "$REPO/scripts/guest/$1")
+  # No path to the real machine may be left (GitHub's runners have a real /dev/zram0, for example).
+  if grep -vE '^ *#' <<< "${c//"$R/"/fake:}" | grep -oE '(^|[^A-Za-z0-9_.}/])/(dev|etc|home|proc|root|run|sys|tmp|var)/[A-Za-z0-9_./-]*' | grep -vE '/dev/(null|stdin|stdout|stderr|tty|fd/[0-9]+)$'; then
+    echo "$1 still uses the real paths above; add them to port()"; exit 2; fi
+  sed "s@PATH=/usr/sbin:/usr/bin:/bin@PATH=$B:$REALPATH@g; s@:/usr/bin:/bin@:$REALPATH@g" <<< "$c" > "$R/home/admin/s/$1"
 }
 go(){ # go <none|hangup|ctrlc|term> <script> [args]; output in $R/out, exit code in $rc
   local how=$1 s=$2; shift 2; rm -f "$MARK"; port "$s"
@@ -115,6 +119,7 @@ S
   mk ss <<< 'echo "LISTEN 0 1 127.0.0.1:18789 "'
   mk df <<< 'echo Avail; echo 99999'
   mk ps <<< 'echo stub'
+  mk pgrep <<< 'exit 1'
   mk sudo <<< 'echo "User is not allowed to run sudo"'
   mk openclaw <<'S'
 . "$R/state/lib"
@@ -145,7 +150,7 @@ S
   mk findmnt <<< "$q"
   mk update-grub <<< "$q"'; [ -n "${FAKE_GRUB_FAIL:-}" ] && exit 1; cp "$R/etc/default/grub" "$R/boot/grub/grub.cfg"'
   mk sysctl <<< "$q"'; f=$R/state/sysctl; case "$1" in -n) cat "$f" 2>/dev/null || echo 0;; -qw) echo "${2#*=}" > "$f";; esac'
-  mk swapon <<< '[ "${1:-}" = --noheadings ] && [ -n "${2:-}" ] && echo "/dev/zram0 100"; exit 0'
+  mk swapon <<< '[ "${1:-}" = --noheadings ] && [ -n "${2:-}" ] && echo "$R/dev/zram0 100"; exit 0'
   mk free <<< 'echo "Mem: 3000"'; mk dpkg <<< 'exit 1'; mk dpkg-query <<< 'echo 1'; mk apt-get <<< "$q"
   mk zramctl <<< 'case "$*" in *ALGORITHM*) echo "${FAKE_ALG:-lzo}";; *DISKSIZE*) echo "${FAKE_SIZE:-0}";; esac'
   mk npm <<'S'
@@ -336,15 +341,17 @@ zr_fresh z5 2967796; FAKE_ALG=zstd FAKE_SIZE=759693312 go none $S
 check "Z5 swappiness not applied -> counts as failed, undone" bash -c "[ $rc = 1 ] && $(declare -f zclean); R='$R' LOG='$LOG' zclean"
 for v in "2:2015232:515899392" "3:2967796:759693312" "8:8142848:805306368"; do IFS=: read -r gb kb sz <<< "$v"
   zr_fresh "z6-$gb" "$kb"; zr_ok; FAKE_ALG=zstd FAKE_SIZE=$sz go none $S; check "Z6 $gb GB VM, the size the script asked for -> succeeds" [ "$rc" = 0 ]; done
+zr_fresh z7; : > "$R/dev/zram0"; go none $S
+check "Z7 the machine has a /dev/zram0 already -> refuses, nothing changed" bash -c "[ $rc = 1 ] && grep -q 'zram0 already exists' '$R/all' && ! grep -qE 'apt-get|systemctl|swapoff|modprobe' '$LOG' && [ ! -e '$R/etc/systemd/zram-generator.conf' ]"
 zr_fresh z2; FAKE_HANG="apt-get install" go hangup $S; check "Z2 dropped session during apt-get -> undone" zclean
 zr_fresh z3; FAKE_HANG="apt-get install" go ctrlc $S; check "Z3 Ctrl-C during apt-get -> undone" zclean
 fi
 
 if want path; then echo "== root scripts never run a program planted in /usr/local"
 # Real scripts, not as root: they stop at their first line. A planted "id" that comes first in PATH must not run.
-E=$T/evil; mkdir -p "$E"; printf '#!/bin/sh\ntouch "%s/ran"\necho 1000\n' "$E" > "$E/id"; chmod +x "$E/id"
+E=$T/evil; R=$E; mkdir -p "$E"; printf '#!/bin/sh\ntouch "%s/ran"\necho 1000\n' "$E" > "$E/id"; chmod +x "$E/id"
 [ "$(id -u)" = 0 ] || for s in harden-lock-workspace harden-chrome-apparmor harden-zram harden-fsck; do
-  rm -f "$E/ran"; PATH="$E:$PATH" "$BASH5" "$REPO/scripts/guest/$s.sh" > /dev/null 2>&1
+  rm -f "$E/ran"; PATH="$E:$PATH" "$BASH5" "$REPO/scripts/guest/$s.sh" > "$E/all" 2>&1
   check "S1 $s ignores it" [ ! -e "$E/ran" ]
 done
 fi

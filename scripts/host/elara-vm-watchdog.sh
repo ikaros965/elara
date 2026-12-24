@@ -34,7 +34,7 @@ SSH_HOST=${WD_SSH_HOST:-$ELARA_SSH_HOST}; SSH=${WD_SSH:-/usr/bin/ssh}; SSH_BUDGE
 LP=""
 log(){ elara_log "$@"; }
 # lsof only lists listening sockets; it doesn't connect to the port.
-port_busy(){ /usr/sbin/lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
+port_busy(){ "${WD_LSOF:-/usr/sbin/lsof}" -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 redact(){ /usr/bin/sed -l -E 's#(vnc://[^:@/[:space:]]*:)[^@[:space:]]+@#\1<redacted>@#g'; }
 
 vz_alive(){  # true if a Virtualization.framework process has this VM's bundle open

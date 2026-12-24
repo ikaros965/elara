@@ -1,7 +1,7 @@
 #!/bin/bash
 # stub-test.sh — run the generic scripts against FAKE commands and FAKE data. Needs macOS (the host scripts use
 # stat -f, md5, pmset formats) plus bash, python3 and openssl. Touches nothing outside a temp folder:
-# ssh, scp, lume, launchctl, pmset, pgrep, nc, lsof, ipconfig, getent, id (for the fake user), sudo and the
+# ssh, scp, lume, launchctl, pmset, pgrep, nc, lsof, ipconfig, getent, sysctl, id (for the fake user), sudo and the
 # notifiers (osascript, security, curl) are stubs that only write to log files in the temp folder.
 # The VM name is fake and no real host is contacted.
 #   bash tests/stub-test.sh            all suites
@@ -12,7 +12,10 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/elara-stub.XXXXXX"); [ -n "${KEEP_TMP:-}" ] || tr
 B=$T/bin; mkdir -p "$B" "$T/state" "$T/logs" "$T/backups" "$T/rh" "$T/guesthome"
 PASS=0; FAIL=0
 ok(){ PASS=$((PASS+1)); echo "  PASS $*"; }
-no(){ FAIL=$((FAIL+1)); echo "  FAIL $*"; }
+no(){ FAIL=$((FAIL+1)); echo "  FAIL $*"; why; }
+why(){ # the newest output file is the one of the script that was just tested
+  local f; f=$(ls -t "$T"/*.log "$T"/*/out 2>/dev/null | grep -vE '/(stub|notify)\.log$' | head -1); [ -s "$f" ] || return 0
+  echo "    last lines of the script's output:"; tail -n 15 "$f" | tr -d '\r' | sed 's/^/    | /'; }
 check(){ local d=$1; shift; if "$@"; then ok "$d"; else no "$d"; fi; }
 has(){ grep -q -- "$2" "$1" 2>/dev/null; }
 
@@ -110,6 +113,10 @@ mk lsof <<'EOF'
 case "${FAKE_LSOF:-}" in noports) exit 1;; broken) echo "lsof: can't run" >&2; exit 1;; esac
 echo "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME"; [ -z "${FAKE_API_OPEN:-}" ] || echo "lume 1 u 9u IPv4 0 0t0 TCP *:7777 (LISTEN)"; echo "lume 1 u 9u IPv4 0 0t0 TCP *:${FAKE_VNC_LISTEN:-59905} (LISTEN)"
 EOF
+mk sysctl <<'EOF'
+#!/bin/bash
+echo "{ sec = 1000000000, usec = 0 }"   # kern.boottime: long ago, however fresh the real Mac is
+EOF
 mk ipconfig <<'EOF'
 #!/bin/bash
 echo 192.0.2.10
@@ -171,7 +178,7 @@ ONLY=${1:-all}
 if want watchdog; then echo "== watchdog"
 # Job control on: a non-interactive shell would start background jobs with SIGINT ignored, which launchd does not do.
 set -m
-W=$REPO/scripts/host/elara-vm-watchdog.sh; export WD_FAKE_VZ=$T/vz WD_GRACE=2 WD_EVERY=1 WD_NC=$B/nc WD_SSH=$B/ssh
+W=$REPO/scripts/host/elara-vm-watchdog.sh; export WD_FAKE_VZ=$T/vz WD_GRACE=2 WD_EVERY=1 WD_NC=$B/nc WD_SSH=$B/ssh WD_LSOF=/usr/bin/false   # no real port is busy
 wd_wait(){ local i; for i in $(seq 1 "$2"); do has "$T/wd.log" "$1" && return 0; sleep 1; done; return 1; }
 # W1 clean stop on TERM
 reset_logs; touch "$WD_FAKE_VZ"; FAKE_VNC_PW=SeCrEtPw123 bash "$W" > "$T/wd.log" 2>&1 & p=$!
@@ -199,7 +206,7 @@ check "W4 ssh/sudo refused -> falls back to hard stop" has "$T/wd.log" "falling 
 reset_logs; touch "$T/hold"; bash "$W" > "$T/wd.log" 2>&1 & p=$!; sleep 4
 check "W5 hold file keeps the VM down" bash -c "! grep -q 'lume run' '$STUBLOG'"
 kill -TERM "$p"; wait "$p"; rm -f "$T/hold"
-unset WD_FAKE_VZ WD_GRACE WD_EVERY WD_NC WD_SSH
+unset WD_FAKE_VZ WD_GRACE WD_EVERY WD_NC WD_SSH WD_LSOF
 set +m
 fi
 
@@ -212,89 +219,89 @@ check "D1 healthy: brain check ok, model logged" has "$T/dm.log" "brain ok model
 check "D1 the alert token never appears in any log" bash -c "! grep -rq stub-token-value '$T/dm.log' '$NOTIFYLOG' '$STUBLOG'"
 reset_logs; FAKE_GW=inactive bash "$D" > "$T/dm.log" 2>&1
 check "D2 gateway down -> Telegram + Mac alert" bash -c "grep -q 'TG: Elara ALERT \[gateway_down\]' '$NOTIFYLOG' && grep -q 'MAC: Elara ALERT: gateway_down' '$NOTIFYLOG'"
-reset_logs; FAKE_GW=inactive bash "$D" > /dev/null 2>&1
+reset_logs; FAKE_GW=inactive bash "$D" > "$T/run.log" 2>&1
 check "D2 same failure again -> throttled (no second alert)" bash -c "! grep -q gateway_down '$NOTIFYLOG'"
-reset_logs; bash "$D" > /dev/null 2>&1
+reset_logs; bash "$D" > "$T/run.log" 2>&1
 check "D2 back to healthy -> one recovered notice" has "$NOTIFYLOG" "Elara recovered \[gateway_down\]"
-reset_logs; FAKE_TG="stopped" bash "$D" > /dev/null 2>&1
+reset_logs; FAKE_TG="stopped" bash "$D" > "$T/run.log" 2>&1
 check "D3 Telegram not connected -> alert" has "$NOTIFYLOG" "telegram_stale"
 for st in "running, disconnected" "running, not connected"; do   # both contain the word "connected"
-  rm -f "$T/state/alert_telegram_stale"; reset_logs; FAKE_TG=$st bash "$D" > /dev/null 2>&1
+  rm -f "$T/state/alert_telegram_stale"; reset_logs; FAKE_TG=$st bash "$D" > "$T/run.log" 2>&1
   check "D3 Telegram '$st' -> alert" has "$NOTIFYLOG" "ALERT \[telegram_stale\]"
-  reset_logs; FAKE_TG=$st bash "$D" > /dev/null 2>&1
+  reset_logs; FAKE_TG=$st bash "$D" > "$T/run.log" 2>&1
   check "D3 still '$st' -> no false 'recovered'" bash -c "! grep -q recovered '$NOTIFYLOG'"
 done
-reset_logs; bash "$D" > /dev/null 2>&1
+reset_logs; bash "$D" > "$T/run.log" 2>&1
 check "D3 connected again -> recovered" has "$NOTIFYLOG" "recovered \[telegram_stale\]"
 for a in "45m ago" "23h ago" "1d ago" "Dec 3"; do
-  rm -f "$T/state/alert_telegram_stale"; reset_logs; FAKE_TG_AGE=$a bash "$D" > /dev/null 2>&1
+  rm -f "$T/state/alert_telegram_stale"; reset_logs; FAKE_TG_AGE=$a bash "$D" > "$T/run.log" 2>&1
   check "D3 connected but transport age '$a' -> alert" has "$NOTIFYLOG" "ALERT \[telegram_stale\]"
 done
 rm -f "$T/state/alert_telegram_stale"
-for a in "just now" "5m ago"; do reset_logs; FAKE_TG_AGE=$a bash "$D" > /dev/null 2>&1
+for a in "just now" "5m ago"; do reset_logs; FAKE_TG_AGE=$a bash "$D" > "$T/run.log" 2>&1
   check "D3 transport age '$a' -> no alert" bash -c "! grep -q ALERT '$NOTIFYLOG'"; done
-reset_logs; FAKE_HB_AGO='9h ago' bash "$D" > /dev/null 2>&1
+reset_logs; FAKE_HB_AGO='9h ago' bash "$D" > "$T/run.log" 2>&1
 check "D4 heartbeat 9 h old -> missed-jobs alert" has "$NOTIFYLOG" "heartbeat_overdue"
-reset_logs; HB_RETRY_SEC=0 FAKE_HB_ROW=none bash "$D" > /dev/null 2>&1
+reset_logs; HB_RETRY_SEC=0 FAKE_HB_ROW=none bash "$D" > "$T/run.log" 2>&1
 check "D4 heartbeat job gone from the list -> its own alert" has "$NOTIFYLOG" "ALERT \[heartbeat_unknown\]"
 check "D4 ... and the overdue alert is NOT reported as recovered" bash -c "! grep -q 'recovered \[heartbeat_overdue\]' '$NOTIFYLOG'"
-rm -f "$T/state/alert_heartbeat_unknown"; reset_logs; HB_RETRY_SEC=0 FAKE_HB_AGO="-" bash "$D" > /dev/null 2>&1
+rm -f "$T/state/alert_heartbeat_unknown"; reset_logs; HB_RETRY_SEC=0 FAKE_HB_AGO="-" bash "$D" > "$T/run.log" 2>&1
 check "D4 heartbeat never ran -> alert" has "$NOTIFYLOG" "ALERT \[heartbeat_unknown\]"
-reset_logs; FAKE_HB_AGO="just now" bash "$D" > /dev/null 2>&1
+reset_logs; FAKE_HB_AGO="just now" bash "$D" > "$T/run.log" 2>&1
 check "D4 heartbeat ran just now -> both recovered" bash -c "grep -q 'recovered \[heartbeat_unknown\]' '$NOTIFYLOG' && grep -q 'recovered \[heartbeat_overdue\]' '$NOTIFYLOG'"
-reset_logs; rm -f "$T/state/brain_last"; FAKE_BRAIN=fb bash "$D" --brain-now > /dev/null 2>&1
+reset_logs; rm -f "$T/state/brain_last"; FAKE_BRAIN=fb bash "$D" --brain-now > "$T/run.log" 2>&1
 check "D5 fallback answered -> brain_fallback warning" has "$NOTIFYLOG" "brain_fallback"
-reset_logs; FAKE_BRAIN=fail bash "$D" --brain-now > /dev/null 2>&1
+reset_logs; FAKE_BRAIN=fail bash "$D" --brain-now > "$T/run.log" 2>&1
 check "D5 no valid reply -> brain_fail alert" has "$NOTIFYLOG" "brain_fail"
-reset_logs; FAKE_TCP=OPEN bash "$D" --fw-now > /dev/null 2>&1
+reset_logs; FAKE_TCP=OPEN bash "$D" --fw-now > "$T/run.log" 2>&1
 check "D6 VNC port reachable from the VM -> its own alert" has "$NOTIFYLOG" "ALERT \[vnc_open\].*reachable on the Mac"
 rm -f "$T/state/vnc_probe_open" "$T/state"/alert_*
-reset_logs; FAKE_API_OPEN=1 bash "$D" --fw-now > /dev/null 2>&1; FAKE_API_OPEN=1 FAKE_TCP=OPEN bash "$D" --fw-now > /dev/null 2>&1
+reset_logs; FAKE_API_OPEN=1 bash "$D" --fw-now > "$T/run.log" 2>&1; FAKE_API_OPEN=1 FAKE_TCP=OPEN bash "$D" --fw-now > "$T/run.log" 2>&1
 check "D15 a port opens after another firewall warning -> alert at once" bash -c "grep -q 'not covered by pf' '$NOTIFYLOG' && grep -q 'TG: .*reachable on the Mac' '$NOTIFYLOG'"
-reset_logs; FAKE_TCP=OPEN bash "$D" --fw-now > /dev/null 2>&1
+reset_logs; FAKE_TCP=OPEN bash "$D" --fw-now > "$T/run.log" 2>&1
 check "D15 no second probe and no repeat within 24 h, nothing cleared" bash -c "! grep -q /dev/tcp '$STUBLOG' && [ ! -s '$NOTIFYLOG' ]"
-touch -t 202001010000 "$T/state/vnc_probe_open"; reset_logs; FAKE_TCP=OPEN bash "$D" --fw-now > /dev/null 2>&1
+touch -t 202001010000 "$T/state/vnc_probe_open"; reset_logs; FAKE_TCP=OPEN bash "$D" --fw-now > "$T/run.log" 2>&1
 check "D15 still open at the next daily probe -> alert again" has "$NOTIFYLOG" "reachable on the Mac"
-touch -t 202001010000 "$T/state/vnc_probe_open"; reset_logs; bash "$D" --fw-now > /dev/null 2>&1
+touch -t 202001010000 "$T/state/vnc_probe_open"; reset_logs; bash "$D" --fw-now > "$T/run.log" 2>&1
 check "D15 closed at the next probe -> recovered" has "$NOTIFYLOG" "recovered \[vnc_open\]"
 rm -f "$T/state/vnc_probe_open"
 fwold(){ date +%s > "$T/state/alert_mac_firewall"; date +%s > "$T/state/alert_vnc_open"; reset_logs; }   # both warnings are active
-fwold; FAKE_LSOF=noports bash "$D" --fw-now > /dev/null 2>&1
+fwold; FAKE_LSOF=noports bash "$D" --fw-now > "$T/run.log" 2>&1
 check "D16 firewall fine, no open lume port -> both warnings cleared" bash -c "grep -q 'recovered \[mac_firewall\]' '$NOTIFYLOG' && grep -q 'recovered \[vnc_open\]' '$NOTIFYLOG'"
-fwold; FAKE_LSOF=broken bash "$D" --fw-now > /dev/null 2>&1
+fwold; FAKE_LSOF=broken bash "$D" --fw-now > "$T/run.log" 2>&1
 check "D16 the port list could not be read -> nothing cleared" [ ! -s "$NOTIFYLOG" ]
-fwold; FAKE_TCP=none bash "$D" --fw-now > /dev/null 2>&1
+fwold; FAKE_TCP=none bash "$D" --fw-now > "$T/run.log" 2>&1
 check "D16 the probe could not run -> nothing cleared" [ ! -s "$NOTIFYLOG" ]
 rm -f "$T/state"/alert_*
-reset_logs; FAKE_VNC_LISTEN=61234 bash "$D" --fw-now > /dev/null 2>&1
+reset_logs; FAKE_VNC_LISTEN=61234 bash "$D" --fw-now > "$T/run.log" 2>&1
 check "D6 lume on a random VNC port -> alert" has "$NOTIFYLOG" "port 61234 (not covered by pf)"
 rm -f "$T/state/alert_mac_firewall"
-reset_logs; FAKE_API_OPEN=1 bash "$D" --fw-now > /dev/null 2>&1
+reset_logs; FAKE_API_OPEN=1 bash "$D" --fw-now > "$T/run.log" 2>&1
 check "D6 another lume port is open too -> both are probed, the extra one is named" bash -c "grep -q '/dev/tcp/192.0.2.10/59905' '$STUBLOG' && grep -q 'port 7777 (not covered by pf)' '$NOTIFYLOG'"
 rm -f "$T/state/alert_mac_firewall"
-reset_logs; FAKE_LUME_STATUS=stopped bash "$D" > /dev/null 2>&1
+reset_logs; FAKE_LUME_STATUS=stopped bash "$D" > "$T/run.log" 2>&1
 check "D7 VM not running -> vm_down alert" has "$NOTIFYLOG" "vm_down"
 reset_logs; touch "$T/hold.battery"; bash "$D" > "$T/dm.log" 2>&1; rm -f "$T/hold.battery"
 check "D8 battery pause -> VM checks skipped, no alert" bash -c "grep -q 'paused for low battery' '$T/dm.log' && ! grep -q ALERT '$NOTIFYLOG'"
-reset_logs; KEY_EXPIRY="stubkey:$(date -v+5d +%F)" bash -c "sed -i '' 's/^KEY_EXPIRY=.*/KEY_EXPIRY=\"stubkey:$(date -v+5d +%F)\"/' '$ELARA_CONF'; bash '$D' > /dev/null 2>&1"
+reset_logs; KEY_EXPIRY="stubkey:$(date -v+5d +%F)" bash -c "sed -i '' 's/^KEY_EXPIRY=.*/KEY_EXPIRY=\"stubkey:$(date -v+5d +%F)\"/' '$ELARA_CONF'; bash '$D' > '$T/run.log' 2>&1"
 check "D9 key expiring in 5 days -> reminder" has "$NOTIFYLOG" "expires on"
 sed -i '' 's/^KEY_EXPIRY=.*/KEY_EXPIRY=""/' "$ELARA_CONF"
-rm -f "$T/state"/alert_* "$T/state/vmrec_count"; echo r1 > "$T/state/vm-recoveries.log"; reset_logs; bash "$D" > /dev/null 2>&1
-printf 'r2\nr3\n' >> "$T/state/vm-recoveries.log"; bash "$D" > /dev/null 2>&1; echo 1 > "$T/state/alert_vm_autorecovery" 2>/dev/null; bash "$D" > /dev/null 2>&1
+rm -f "$T/state"/alert_* "$T/state/vmrec_count"; echo r1 > "$T/state/vm-recoveries.log"; reset_logs; bash "$D" > "$T/run.log" 2>&1
+printf 'r2\nr3\n' >> "$T/state/vm-recoveries.log"; bash "$D" > "$T/run.log" 2>&1; echo 1 > "$T/state/alert_vm_autorecovery" 2>/dev/null; bash "$D" > "$T/run.log" 2>&1
 check "D11 recoveries during the 24 h quiet time are counted in the next alert" bash -c "grep -q 'TG: .*(1 new)' '$NOTIFYLOG' && grep -q 'TG: .*(2 new)' '$NOTIFYLOG'"
-rm -f "$T/state"/alert_*; reset_logs; t0=$SECONDS; FAKE_STALL="channels status" GUEST_LIMIT=2 HB_RETRY_SEC=0 bash "$D" > /dev/null 2>&1; dt=$((SECONDS-t0))
+rm -f "$T/state"/alert_*; reset_logs; t0=$SECONDS; FAKE_STALL="channels status" GUEST_LIMIT=2 HB_RETRY_SEC=0 bash "$D" > "$T/run.log" 2>&1; dt=$((SECONDS-t0))
 check "D12 a command in the VM never returns -> cut off, alert, the other checks still run" bash -c "[ $dt -lt 25 ] && grep -q 'TG: Elara ALERT \[vm_timeout\]' '$NOTIFYLOG' && grep -q 'cron list' '$STUBLOG'"
-reset_logs; bash "$D" > /dev/null 2>&1; check "D12 the next run works and reports the recovery" has "$NOTIFYLOG" "recovered \[vm_timeout\]"
-rm -f "$T/state"/alert_*; reset_logs; mute_on; t0=$SECONDS; GUEST_LIMIT=2 PATH="$T/mute:$PATH" bash "$D" > /dev/null 2>&1; dt=$((SECONDS-t0)); mute_off
+reset_logs; bash "$D" > "$T/run.log" 2>&1; check "D12 the next run works and reports the recovery" has "$NOTIFYLOG" "recovered \[vm_timeout\]"
+rm -f "$T/state"/alert_*; reset_logs; mute_on; t0=$SECONDS; GUEST_LIMIT=2 PATH="$T/mute:$PATH" bash "$D" > "$T/run.log" 2>&1; dt=$((SECONDS-t0)); mute_off
 check "D13 the VM accepts the connection but never answers (real ssh) -> cut off, alert" bash -c "[ $dt -lt 25 ] && grep -q 'TG: Elara ALERT \[vm_timeout\]' '$NOTIFYLOG'"
-rm -f "$T/state"/alert_*; reset_logs; t0=$SECONDS; FAKE_LUME_HANG=1 LUME_LIMIT=2 bash "$D" > /dev/null 2>&1; dt=$((SECONDS-t0))
+rm -f "$T/state"/alert_*; reset_logs; t0=$SECONDS; FAKE_LUME_HANG=1 LUME_LIMIT=2 bash "$D" > "$T/run.log" 2>&1; dt=$((SECONDS-t0))
 check "D14 lume hangs -> cut off, its own alert (not 'VM down'), the VM checks still run" bash -c "[ $dt -lt 15 ] && grep -q 'TG: Elara ALERT \[lume_timeout\]' '$NOTIFYLOG' && ! grep -q vm_down '$NOTIFYLOG' && grep -q 'cron list' '$STUBLOG'"
-reset_logs; bash "$D" > /dev/null 2>&1; check "D14 the next run works and reports the recovery" has "$NOTIFYLOG" "recovered \[lume_timeout\]"
+reset_logs; bash "$D" > "$T/run.log" 2>&1; check "D14 the next run works and reports the recovery" has "$NOTIFYLOG" "recovered \[lume_timeout\]"
 rm -f "$T/state"/alert_*
-reset_logs; bash "$D" --notify "hello stub" > /dev/null 2>&1
+reset_logs; bash "$D" --notify "hello stub" > "$T/run.log" 2>&1
 check "D10 --notify -> both paths" bash -c "grep -q 'MAC: Elara hello stub' '$NOTIFYLOG' && grep -q 'TG: hello stub' '$NOTIFYLOG'"
 reset_logs; bash "$D" --notify 'bad: a.sqlite
-b.sqlite "quoted" back\slash' > /dev/null 2>&1
+b.sqlite "quoted" back\slash' > "$T/run.log" 2>&1
 check "D10 text with a line break, quotes and a backslash still reaches Telegram" has "$NOTIFYLOG" 'TG: bad: a.sqlite b.sqlite'
 fi
 
@@ -339,10 +346,10 @@ reset_logs; mute_on; t0=$SECONDS; BK_LIMIT=2 PATH="$T/mute:$PATH" bash "$K" > "$
 check "B10 the VM accepts the connection but never answers (real ssh) -> same" bash -c "[ $rc = 1 ] && [ $dt -lt 20 ] && grep -q 'backup FAILED.*timed out' '$NOTIFYLOG'"
 reset_logs; FAKE_SSH_FAIL=1 bash "$K" > "$T/bk.log" 2>&1; rc=$?
 check "B4 guest unreachable -> rc 1, notifies, no partial file left" bash -c "[ $rc = 1 ] && grep -q 'backup FAILED' '$NOTIFYLOG' && ! ls '$T/backups'/*.part >/dev/null 2>&1"
-reset_logs; FAKE_SSH_FAIL=1 BK_DM=$B/fake-dm-644 bash "$K" > /dev/null 2>&1
+reset_logs; FAKE_SSH_FAIL=1 BK_DM=$B/fake-dm-644 bash "$K" > "$T/run.log" 2>&1
 check "B4 notifies even if the dead man's switch is not executable" has "$NOTIFYLOG" "backup FAILED"
 for d in 202601010101 202601020101; do n="$T/backups/elara-${d:0:8}-${d:8:4}.tar.gz.enc"; cp "$f" "$n"; touch -t "$d" "$n"; echo x > "$n.sha256"; done
-sleep 61; bash "$K" > /dev/null 2>&1
+sleep 61; bash "$K" > "$T/run.log" 2>&1
 check "B5 keeps only ELARA_BACKUP_KEEP=2 copies" bash -c "[ \$(ls '$T/backups'/elara-*.enc | wc -l) -eq 2 ] && [ ! -e '$T/backups/elara-20260101-0101.tar.gz.enc' ]"
 touch "$T/hold.battery"; reset_logs; bash "$K" > "$T/bk.log" 2>&1; rm -f "$T/hold.battery"
 check "B6 battery pause -> backup skipped" bash -c "grep -q 'low battery; skip' '$T/bk.log' && ! grep -q 'bash -s' '$STUBLOG'"
@@ -354,19 +361,19 @@ if want battery; then echo "== battery guard"
 G=$REPO/scripts/host/elara-battery-guard.sh; export BG_DM=$B/fake-dm; rm -f "$T/hold.battery"
 reset_logs; FAKE_SRC="Battery Power" FAKE_PCT=50 bash "$G"
 check "G1 50% on battery -> nothing" bash -c "[ ! -e '$T/hold.battery' ] && [ ! -s '$STUBLOG' ]"
-reset_logs; FAKE_SRC="Battery Power" FAKE_PCT=9 bash "$G" > /dev/null
+reset_logs; FAKE_SRC="Battery Power" FAKE_PCT=9 bash "$G" > "$T/run.log"
 check "G2 9% on battery -> hold file, clean stop requested, notice" bash -c "[ -e '$T/hold.battery' ] && grep -q 'launchctl kill TERM gui/.*/ai.elara.vm' '$STUBLOG' && grep -q 'paused: low battery' '$NOTIFYLOG'"
 reset_logs; FAKE_SRC="AC Power" FAKE_PCT=12 bash "$G"
 check "G3 AC at 12% -> still paused" [ -e "$T/hold.battery" ]
 reset_logs; FAKE_SRC="Battery Power" FAKE_PCT=20 bash "$G"
 check "G4 battery at 20% -> still paused" [ -e "$T/hold.battery" ]
-reset_logs; FAKE_SRC="AC Power" FAKE_PCT=15 bash "$G" > /dev/null
+reset_logs; FAKE_SRC="AC Power" FAKE_PCT=15 bash "$G" > "$T/run.log"
 check "G5 AC at 15% -> resumed" bash -c "[ ! -e '$T/hold.battery' ] && grep -q 'Elara back' '$NOTIFYLOG'"
-echo x > "$T/hold.battery"; reset_logs; FAKE_SRC="Battery Power" FAKE_PCT=30 bash "$G" > /dev/null
+echo x > "$T/hold.battery"; reset_logs; FAKE_SRC="Battery Power" FAKE_PCT=30 bash "$G" > "$T/run.log"
 check "G6 battery at 30% (charged while off) -> resumed" [ ! -e "$T/hold.battery" ]
-echo x > "$T/hold"; reset_logs; FAKE_SRC="Battery Power" FAKE_PCT=9 bash "$G" > /dev/null
+echo x > "$T/hold"; reset_logs; FAKE_SRC="Battery Power" FAKE_PCT=9 bash "$G" > "$T/run.log"
 check "G7 never touches the maintenance hold file" [ -e "$T/hold" ]
-rm -f "$T/hold" "$T/hold.battery"; reset_logs; FAKE_SRC="Battery Power" FAKE_PCT=9 BG_DM=$B/fake-dm-644 bash "$G" > /dev/null 2>&1
+rm -f "$T/hold" "$T/hold.battery"; reset_logs; FAKE_SRC="Battery Power" FAKE_PCT=9 BG_DM=$B/fake-dm-644 bash "$G" > "$T/run.log" 2>&1
 check "G8 notifies even if the dead man's switch is not executable" has "$NOTIFYLOG" "paused: low battery"
 rm -f "$T/hold" "$T/hold.battery"; unset BG_DM
 fi
@@ -507,7 +514,7 @@ PY
 check "O1 no comments in pasted command blocks" [ ! -s "$T/doc.bad" ]
 check "O1 every block is valid zsh" bash -c "for f in '$T'/doc.*.sh; do zsh -n \"\$f\" || exit 1; done"
 DH=$T/dochome; mkdir -p "$DH/.config/elara"; cp "$ELARA_CONF" "$DH/.config/elara/elara.conf"; rm -f "$T/hold"; reset_logs
-HOME=$DH zsh -f "$T/doc-maint.sh" > /dev/null 2>&1
+HOME=$DH zsh -f "$T/doc-maint.sh" > "$T/run.log" 2>&1
 check "O2 maintenance block creates the hold file before it stops the VM" bash -c "[ -e '$T/hold' ] && grep -q 'kill TERM' '$STUBLOG'"; rm -f "$T/hold"
 # restore block: real openssl + tar, the guest is a local folder
 DB=$T/docbin; mkdir -p "$DB" "$T/dg/.openclaw" "$T/src/workspace"; echo old > "$T/dg/.openclaw/openclaw.json"; echo new > "$T/src/openclaw.json"; echo r > "$T/src/workspace/AGENTS.md"

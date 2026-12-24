@@ -5,7 +5,7 @@
 # - No reboot, no gateway restart. Prints no secrets.
 # - Any error, Ctrl-C or dropped session => rollback once (swap off, package removed if we installed it, files removed, old sysctl values back).
 # Testing: the ORIGINAL ran once on the author's guest. THIS generic version is syntax-checked;
-# only its rollback is stub-tested (tests/guest-rollback-test.sh: Z1-Z6).
+# only its rollback is stub-tested (tests/guest-rollback-test.sh: Z1-Z7).
 set -Eeuo pipefail
 PATH=/usr/sbin:/usr/bin:/bin   # nothing from /usr/local: root must not run what the assistant may have put there
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
