@@ -22,15 +22,6 @@ jobs:
         run: bash tests/test-pipefail.sh
       - name: guest rollback tests (fake commands in a fake root folder)
         run: bash tests/guest-rollback-test.sh
-  stub-tests:
-    # Intel, because GitHub's arm64 Mac runners were unavailable: the job was never picked up. The tests use fake
-    # commands and fake data, so the processor type doesn't matter.
-    runs-on: macos-26-intel
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: stub tests (fake commands, fake data)
-        run: bash tests/stub-test.sh
   secret-scan:
     runs-on: ubuntu-24.04
     steps:

@@ -19,8 +19,10 @@ stub-tested against fake commands. None has run on a real machine yet.
   secrets file layout, launchd agents.
 - Tests: `tests/stub-test.sh` (watchdog, dead man's switch, backup + restore, battery guard, update driver,
   key rotation, against fake commands) and `tests/test-pipefail.sh`.
-- CI: shellcheck, the tests, and a gitleaks secret scan, on pull requests and on pushes to main. Actions are pinned to
-  a commit; the Mac tests run on an Intel runner.
+- CI: shellcheck, the guest script tests, and a gitleaks secret scan, on pull requests and on pushes to main. Actions
+  are pinned to a commit.
+- The Mac tests have their own workflow, weekly and by hand, because GitHub's hosted Macs were often not available.
+  They pass on the author's Mac but haven't run on GitHub's Macs yet.
 - Tests for the guest scripts' rollback (`tests/guest-rollback-test.sh`): failed check, dropped SSH session, Ctrl-C
   and a second run after a failure.
 - `harden-lock-workspace.sh --relock`, to lock the workspace again after restoring a backup.

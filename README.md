@@ -44,6 +44,10 @@ machine yet:** they are syntax-checked, checked with ShellCheck, and some are te
 data (`tests/stub-test.sh`, macOS; `tests/guest-rollback-test.sh`, the guest scripts' rollback, needs bash 5 and GNU
 tools).
 
+The Mac tests pass on the author's Mac (Apple Silicon) but **haven't run on GitHub's Macs yet**: those were often not
+available, so these tests are a separate weekly workflow and not part of the pull request checks. If you change a Mac
+script, run them on your Mac and say so in the pull request (see CONTRIBUTING.md).
+
 | Part | Original (author's machine) | This generic version |
 |---|---|---|
 | Watchdog: keeps the VM up, clean stop, recovers a powered-off guest | ran since mid-Dec 2026 | stub-tested (W1–W5) |

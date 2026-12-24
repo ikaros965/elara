@@ -14,6 +14,9 @@ Thanks for helping. This project is small and young; the most useful contributio
   script the owner runs, with a preflight, a syntax check, verification and rollback.
 - Run `shellcheck -x scripts/**/*.sh` before opening a pull request. CI fails on shellcheck errors; warnings are
   reported (see ROADMAP.md for the open ones).
+- **If you change a Mac script** (`scripts/host/`), run `bash tests/stub-test.sh` on your Mac (about 7 minutes) and say
+  so in the pull request, with the result. The pull request checks don't run these tests: they pass on the author's Mac
+  but haven't run on GitHub's Macs yet.
 - Mark honestly what you tested and what you didn't.
 - Plain, short English in docs.
 
