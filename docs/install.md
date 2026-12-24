@@ -9,7 +9,8 @@ Time: an afternoon, plus waiting for downloads. You'll type commands in Terminal
 Linux VM ("the guest").
 
 ## 0. What you need
-- An **Apple Silicon Mac** (M1 or later). Tested on a MacBook Air M3 with 8 GB RAM on macOS 26. The VM uses 3 GB.
+- An **Apple Silicon Mac** (M1 or later). Only the author's original setup was tested, on a MacBook Air M3 with 8 GB
+  RAM and macOS 26; this generic version wasn't. The VM uses 3 GB.
 - About **30 GB free disk** (the VM disk uses about 14 GB, plus updates and backups).
 - **FileVault on** is fine: the assistant starts after you log in (no unattended start before login).
 - Accounts and keys, all free tiers (read [providers.md](providers.md) first, especially the privacy notes):
@@ -22,7 +23,7 @@ They have no comments in them on purpose: zsh doesn't accept `#` comments that y
 
 ## 1. Settings file (Mac)
 ```sh
-git clone <this repository> ~/elara
+git clone https://github.com/ikaros965/elara.git ~/elara
 cd ~/elara
 mkdir -p ~/.config/elara
 cp scripts/elara.conf.example ~/.config/elara/elara.conf

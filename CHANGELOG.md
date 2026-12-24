@@ -33,6 +33,7 @@ stub-tested against fake commands. None has run on a real machine yet.
 - The runtime-user script gives system files that the assistant would own back to root, or stops; the update script
   refuses to run as root while the assistant can change any system path.
 ### Fixed
+- Docs: the real clone address; clearer that only the original setup was tested on a Mac; no mention of a release yet.
 - Template: the `tts` tool is no longer allowed; together with automatic TTS it sent every voice reply twice.
 - Dead man's switch: "disconnected" counted as connected; ages in days and unreadable ages counted as fresh; a missing
   heartbeat job counted as healthy; alerts with a line break or quote were never sent to Telegram.
