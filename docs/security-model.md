@@ -35,7 +35,8 @@ or only a fallback answering, watchdog auto-recoveries, key expiry dates, firewa
   filesystem at boot, SQLite is crash-safe, and there's a daily backup.
 - **The lume API** (`lume serve`, loopback) has no authentication. Acceptable on a single-user Mac only.
 - **Telegram bot chats are not end-to-end encrypted.**
-- **One machine.** Everything here was proven on one Mac, by one person. See the "tested" notes in each script.
+- **One machine.** Only the original setup was proven, on one Mac, by one person. This generic version hasn't run on a
+  real machine yet. See the "Testing" notes in each script.
 
 ## Reporting a vulnerability
 See [SECURITY.md](../SECURITY.md).
